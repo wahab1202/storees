@@ -131,3 +131,23 @@ export function useUpdateFrequencyCaps(projectId: string) {
     },
   })
 }
+
+// ── Razorpay Magic Checkout webhook config ──
+export type RazorpayConfig = { configured: boolean; endpointUrl: string }
+
+export function useRazorpayConfig(projectId: string) {
+  return useQuery({
+    queryKey: ['razorpay-config', projectId],
+    queryFn: () => api.get<RazorpayConfig>(`/api/onboarding/projects/${projectId}/razorpay-config`),
+    enabled: !!projectId,
+  })
+}
+
+export function useSaveRazorpayConfig(projectId: string) {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: (webhookSecret: string) =>
+      api.put<RazorpayConfig>(`/api/onboarding/projects/${projectId}/razorpay-config`, { webhookSecret }),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ['razorpay-config', projectId] }),
+  })
+}

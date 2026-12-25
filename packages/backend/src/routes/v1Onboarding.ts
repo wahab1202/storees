@@ -950,4 +950,57 @@ router.delete('/projects/:id', requireSuperAdminWhenEnforced(), async (req: Requ
   }
 })
 
+/**
+ * Razorpay Magic Checkout webhook config. The secret is the HMAC key Storees uses to
+ * verify inbound Razorpay webhooks; it must match the secret set on the Razorpay
+ * Dashboard webhook. Stored at settings.integrations.razorpay.webhookSecret (plaintext
+ * — it's a shared HMAC secret the verifier needs in the clear). Admin-only.
+ */
+router.get('/projects/:id/razorpay-config', requireRole('admin'), async (req: Request, res: Response) => {
+  try {
+    const projectId = req.params.id as string
+    const [project] = await db.select({ settings: projects.settings }).from(projects).where(eq(projects.id, projectId)).limit(1)
+    if (!project) return res.status(404).json({ success: false, error: 'Project not found' })
+    const settings = (project.settings ?? {}) as Record<string, unknown>
+    const integrations = (settings.integrations ?? {}) as Record<string, { webhookSecret?: string }>
+    const appUrl = process.env.APP_URL ?? 'http://localhost:3001'
+    res.json({ success: true, data: {
+      configured: !!integrations.razorpay?.webhookSecret,
+      endpointUrl: `${appUrl}/api/webhooks/razorpay/${projectId}`,
+    } })
+  } catch (err) {
+    console.error('Razorpay config get error:', err)
+    res.status(500).json({ success: false, error: 'Failed to load Razorpay config' })
+  }
+})
+
+router.put('/projects/:id/razorpay-config', requireRole('admin'), async (req: Request, res: Response) => {
+  try {
+    const projectId = req.params.id as string
+    const webhookSecret = String((req.body ?? {}).webhookSecret ?? '').trim()
+
+    const [project] = await db.select({ settings: projects.settings }).from(projects).where(eq(projects.id, projectId)).limit(1)
+    if (!project) return res.status(404).json({ success: false, error: 'Project not found' })
+
+    const settings = { ...((project.settings as Record<string, unknown> | null) ?? {}) }
+    const integrations = { ...((settings.integrations as Record<string, unknown> | null) ?? {}) }
+    const razorpay = { ...((integrations.razorpay as Record<string, unknown> | null) ?? {}) }
+    if (webhookSecret) razorpay.webhookSecret = webhookSecret
+    else delete razorpay.webhookSecret // empty body clears it
+    integrations.razorpay = razorpay
+    settings.integrations = integrations
+
+    await db.update(projects).set({ settings, updatedAt: new Date() }).where(eq(projects.id, projectId))
+
+    const appUrl = process.env.APP_URL ?? 'http://localhost:3001'
+    res.json({ success: true, data: {
+      configured: !!webhookSecret,
+      endpointUrl: `${appUrl}/api/webhooks/razorpay/${projectId}`,
+    } })
+  } catch (err) {
+    console.error('Razorpay config save error:', err)
+    res.status(500).json({ success: false, error: 'Failed to save Razorpay config' })
+  }
+})
+
 export default router

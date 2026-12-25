@@ -11,6 +11,8 @@ import {
   useRegisterEmailDomain,
   useFrequencyCaps,
   useUpdateFrequencyCaps,
+  useRazorpayConfig,
+  useSaveRazorpayConfig,
   type EmailDnsRecord,
   type FrequencyCaps,
 } from '@/hooks/useProjects'
@@ -107,7 +109,94 @@ export default function ProjectSettingsPage() {
       <EmailDomainSection projectId={project.id} projectName={project.name} />
 
       <FrequencyCapsSection projectId={project.id} />
+
+      <RazorpaySection projectId={project.id} />
     </div>
+  )
+}
+
+function RazorpaySection({ projectId }: { projectId: string }) {
+  const { data: resp, isLoading } = useRazorpayConfig(projectId)
+  const save = useSaveRazorpayConfig(projectId)
+  const cfg = resp?.data
+  const [secret, setSecret] = useState('')
+
+  const endpointUrl = cfg?.endpointUrl ?? ''
+
+  const handleSave = () => {
+    const v = secret.trim()
+    if (!v) { toast.error('Enter the webhook secret from the Razorpay Dashboard'); return }
+    save.mutate(v, {
+      onSuccess: () => { setSecret(''); toast.success('Razorpay webhook secret saved') },
+      onError: (err: Error) => toast.error(err.message || 'Failed to save'),
+    })
+  }
+
+  return (
+    <section className="rounded-lg border border-slate-200 bg-white">
+      <header className="px-6 py-4 border-b border-slate-200">
+        <h2 className="text-base font-semibold text-slate-900">Razorpay Magic Checkout</h2>
+        <p className="mt-1 text-sm text-slate-500">
+          Capture orders + buyer phone numbers from Razorpay Magic Checkout. Add the endpoint
+          below as a webhook in your Razorpay Dashboard, then paste its secret here.
+        </p>
+      </header>
+      <div className="px-6 py-5 space-y-4">
+        {isLoading ? (
+          <div className="flex items-center gap-2 text-sm text-slate-500"><Loader2 className="h-4 w-4 animate-spin" /> Loading…</div>
+        ) : (
+          <>
+            <div>
+              <label className="block text-sm font-medium text-slate-700 mb-1.5">Webhook endpoint URL</label>
+              <div className="flex items-center gap-2">
+                <input
+                  readOnly
+                  value={endpointUrl}
+                  className="flex-1 px-3 py-2 border border-slate-200 rounded-lg text-sm bg-slate-50 text-slate-600"
+                />
+                <button
+                  type="button"
+                  onClick={() => { navigator.clipboard?.writeText(endpointUrl).then(() => toast.success('Copied')).catch(() => {}) }}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 text-sm rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-50"
+                >
+                  <Copy className="h-4 w-4" /> Copy
+                </button>
+              </div>
+              <p className="mt-1.5 text-xs text-slate-500">
+                In Razorpay Dashboard → Settings → Webhooks, add this URL for events:
+                order.paid, payment.captured, order.placed, order.created.
+              </p>
+            </div>
+
+            <div>
+              <label className="block text-sm font-medium text-slate-700 mb-1.5">Webhook secret</label>
+              <div className="flex items-center gap-2">
+                <input
+                  type="password"
+                  value={secret}
+                  onChange={(e) => setSecret(e.target.value)}
+                  placeholder={cfg?.configured ? '•••••••• (configured — enter a new value to replace)' : 'Paste the secret you set on Razorpay'}
+                  className="flex-1 px-3 py-2 border border-slate-200 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                />
+                <button
+                  type="button"
+                  onClick={handleSave}
+                  disabled={save.isPending}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 text-sm font-medium rounded-lg bg-indigo-600 text-white hover:bg-indigo-700 disabled:opacity-50"
+                >
+                  {save.isPending && <Loader2 className="h-4 w-4 animate-spin" />} Save
+                </button>
+              </div>
+              <p className="mt-1.5 text-xs flex items-center gap-1.5">
+                {cfg?.configured
+                  ? <span className="text-emerald-600 inline-flex items-center gap-1"><CheckCircle2 className="h-3.5 w-3.5" /> Connected — webhooks will be verified.</span>
+                  : <span className="text-slate-500 inline-flex items-center gap-1"><AlertCircle className="h-3.5 w-3.5" /> Not configured yet.</span>}
+              </p>
+            </div>
+          </>
+        )}
+      </div>
+    </section>
   )
 }
 
