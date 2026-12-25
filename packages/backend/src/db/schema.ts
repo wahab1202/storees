@@ -6,7 +6,9 @@ import {
   timestamp,
   boolean,
   integer,
+  bigint,
   decimal,
+  date,
   jsonb,
   uniqueIndex,
   index,
@@ -1571,4 +1573,122 @@ export const eventDefinitions = pgTable('event_definitions', {
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
 }, (table) => [
   index('idx_event_definitions_webhook').on(table.webhookId),
+])
+
+// ============ AD ATTRIBUTION (Meta + Google Ads) ============
+// Structures for ad-sourced customer journeys + CAC. See migration 0092 and
+// docs/AD_ATTRIBUTION_PLAN.md. Sync/attribution engine built later.
+
+export const adConnections = pgTable('ad_connections', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  projectId: uuid('project_id').notNull().references(() => projects.id, { onDelete: 'cascade' }),
+  platform: varchar('platform', { length: 20 }).notNull(), // 'meta' | 'google'
+  externalAccountId: varchar('external_account_id', { length: 255 }).notNull(),
+  loginCustomerId: varchar('login_customer_id', { length: 255 }),
+  currency: varchar('currency', { length: 10 }),
+  timezone: varchar('timezone', { length: 64 }),
+  credentialsEncrypted: text('credentials_encrypted'),
+  status: varchar('status', { length: 20 }).notNull().default('active'),
+  lastSyncedAt: timestamp('last_synced_at', { withTimezone: true }),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+}, (table) => [
+  uniqueIndex('idx_ad_connections_unique').on(table.projectId, table.platform, table.externalAccountId),
+])
+
+export const adEntities = pgTable('ad_entities', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  projectId: uuid('project_id').notNull().references(() => projects.id, { onDelete: 'cascade' }),
+  connectionId: uuid('connection_id').notNull().references(() => adConnections.id, { onDelete: 'cascade' }),
+  platform: varchar('platform', { length: 20 }).notNull(),
+  level: varchar('level', { length: 20 }).notNull(), // 'campaign' | 'adset' | 'ad'
+  externalId: varchar('external_id', { length: 255 }).notNull(),
+  parentExternalId: varchar('parent_external_id', { length: 255 }),
+  name: varchar('name', { length: 500 }),
+  status: varchar('status', { length: 40 }),
+  objective: varchar('objective', { length: 80 }),
+  creativeExternalId: varchar('creative_external_id', { length: 255 }),
+  creativeThumbnailUrl: text('creative_thumbnail_url'),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+}, (table) => [
+  uniqueIndex('idx_ad_entities_unique').on(table.connectionId, table.level, table.externalId),
+  index('idx_ad_entities_project').on(table.projectId, table.platform, table.level),
+])
+
+export const adDailyStats = pgTable('ad_daily_stats', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  projectId: uuid('project_id').notNull().references(() => projects.id, { onDelete: 'cascade' }),
+  connectionId: uuid('connection_id').notNull().references(() => adConnections.id, { onDelete: 'cascade' }),
+  level: varchar('level', { length: 20 }).notNull(),
+  externalId: varchar('external_id', { length: 255 }).notNull(),
+  statDate: date('stat_date').notNull(),
+  currency: varchar('currency', { length: 10 }),
+  spend: bigint('spend', { mode: 'number' }).notNull().default(0), // minor units (paise/cents)
+  impressions: bigint('impressions', { mode: 'number' }).notNull().default(0),
+  clicks: bigint('clicks', { mode: 'number' }).notNull().default(0),
+  inlineLinkClicks: bigint('inline_link_clicks', { mode: 'number' }).notNull().default(0),
+  reach: bigint('reach', { mode: 'number' }),
+  ctr: decimal('ctr', { precision: 10, scale: 4 }),
+  cpc: decimal('cpc', { precision: 14, scale: 4 }),
+  cpm: decimal('cpm', { precision: 14, scale: 4 }),
+  platformConversions: decimal('platform_conversions', { precision: 14, scale: 2 }),
+  platformConversionValue: decimal('platform_conversion_value', { precision: 16, scale: 2 }),
+  attributionSetting: varchar('attribution_setting', { length: 40 }).notNull().default('default'),
+  pulledAt: timestamp('pulled_at', { withTimezone: true }).notNull().defaultNow(),
+}, (table) => [
+  uniqueIndex('idx_ad_daily_stats_unique').on(table.connectionId, table.level, table.externalId, table.statDate, table.attributionSetting),
+  index('idx_ad_daily_stats_project_date').on(table.projectId, table.statDate),
+])
+
+export const adTouchpoints = pgTable('ad_touchpoints', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  projectId: uuid('project_id').notNull().references(() => projects.id, { onDelete: 'cascade' }),
+  sessionId: varchar('session_id', { length: 255 }),
+  deviceId: varchar('device_id', { length: 255 }),
+  customerId: uuid('customer_id').references(() => customers.id, { onDelete: 'set null' }), // NULL until identified
+  occurredAt: timestamp('occurred_at', { withTimezone: true }).notNull().defaultNow(),
+  platform: varchar('platform', { length: 20 }).notNull(),
+  clickIdType: varchar('click_id_type', { length: 20 }),
+  clickId: text('click_id'),
+  fbc: text('fbc'),
+  fbp: text('fbp'),
+  gclid: text('gclid'),
+  gbraid: text('gbraid'),
+  wbraid: text('wbraid'),
+  utmSource: varchar('utm_source', { length: 255 }),
+  utmMedium: varchar('utm_medium', { length: 255 }),
+  utmCampaign: varchar('utm_campaign', { length: 255 }),
+  utmContent: varchar('utm_content', { length: 255 }),
+  utmTerm: varchar('utm_term', { length: 255 }),
+  utmId: varchar('utm_id', { length: 255 }),
+  landingUrl: text('landing_url'),
+  pageUrl: text('page_url'),
+  referrerUrl: text('referrer_url'),
+  connectionId: uuid('connection_id').references(() => adConnections.id, { onDelete: 'set null' }),
+  campaignExternalId: varchar('campaign_external_id', { length: 255 }),
+  adsetExternalId: varchar('adset_external_id', { length: 255 }),
+  adExternalId: varchar('ad_external_id', { length: 255 }),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+}, (table) => [
+  index('idx_ad_touchpoints_customer').on(table.projectId, table.customerId, table.occurredAt),
+  index('idx_ad_touchpoints_session').on(table.projectId, table.sessionId),
+  index('idx_ad_touchpoints_device').on(table.projectId, table.deviceId),
+])
+
+export const adAttributionCredits = pgTable('ad_attribution_credits', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  projectId: uuid('project_id').notNull().references(() => projects.id, { onDelete: 'cascade' }),
+  orderId: uuid('order_id').notNull().references(() => orders.id, { onDelete: 'cascade' }),
+  touchpointId: uuid('touchpoint_id').notNull().references(() => adTouchpoints.id, { onDelete: 'cascade' }),
+  model: varchar('model', { length: 30 }).notNull(), // first_touch|last_touch|linear|time_decay|position_based
+  weight: decimal('weight', { precision: 8, scale: 6 }).notNull(),
+  creditedRevenue: bigint('credited_revenue', { mode: 'number' }).notNull().default(0), // minor units
+  campaignExternalId: varchar('campaign_external_id', { length: 255 }),
+  adsetExternalId: varchar('adset_external_id', { length: 255 }),
+  adExternalId: varchar('ad_external_id', { length: 255 }),
+  computedAt: timestamp('computed_at', { withTimezone: true }).notNull().defaultNow(),
+}, (table) => [
+  uniqueIndex('idx_ad_credits_unique').on(table.orderId, table.touchpointId, table.model),
+  index('idx_ad_credits_project').on(table.projectId, table.computedAt),
 ])
