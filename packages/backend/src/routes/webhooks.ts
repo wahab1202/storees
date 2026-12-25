@@ -1,4 +1,5 @@
 import { Router } from 'express'
+import crypto from 'node:crypto'
 import { eq, and } from 'drizzle-orm'
 import { db } from '../db/connection.js'
 import { projects, customers, events, orders } from '../db/schema.js'
@@ -384,6 +385,142 @@ async function deliveryFromTracking(
     customer: { id: row.externalId, email: row.email, phone: row.phone },
   }
 }
+
+// ── Razorpay Magic Checkout webhooks ──
+// Magic Checkout captures the buyer's phone + email + address at a first-party
+// checkout, so Storees learns the contact (phone-first, for WhatsApp/abandoned-cart)
+// even when there's no Shopify order. We ingest Razorpay's webhooks and feed the
+// SAME canonical event pipeline as Shopify (processWebhookEvent), so segments and
+// flows work identically regardless of the order source.
+//
+// Config per project: settings.integrations.razorpay.webhookSecret (the secret set
+// on the Razorpay Dashboard → Webhooks for this project's endpoint).
+//
+// Signature: Razorpay sends `x-razorpay-signature` = hex HMAC-SHA256 of the raw
+// body with the webhook secret (note: hex, unlike Shopify's base64).
+
+type RazorpayEntity = {
+  id?: string
+  email?: string | null
+  contact?: string | null       // E.164 phone, e.g. +919876543210
+  amount?: number               // paise (minor units)
+  order_id?: string
+  created_at?: number           // unix seconds
+  notes?: Record<string, unknown>
+}
+
+// Razorpay event → canonical Storees event + a payload shaped for processWebhookEvent
+// (canonical-first keys: email/phone/order_id/total/line_items/created_at).
+function normalizeRazorpay(event: string, body: Record<string, unknown>): { eventName: string; payload: Record<string, unknown> } | null {
+  const payloadWrap = body.payload as Record<string, unknown> | undefined
+  const payment = (payloadWrap?.payment as Record<string, unknown> | undefined)?.entity as RazorpayEntity | undefined
+  const order = (payloadWrap?.order as Record<string, unknown> | undefined)?.entity as RazorpayEntity | undefined
+
+  // A paid order (payment.captured / order.paid) → order_placed.
+  if (event === 'payment.captured' || event === 'order.paid') {
+    const e = payment ?? order
+    if (!e) return null
+    const phone = e.contact ?? null
+    const email = e.email ?? null
+    if (!phone && !email) return null // nothing to identify the buyer by
+    // Razorpay amounts are paise (minor units); the canonical pipeline stores the
+    // major-unit value Shopify emits (e.g. 499.00), so divide by 100.
+    const amountMajor = e.amount != null ? e.amount / 100 : 0
+    return {
+      eventName: 'order_placed',
+      payload: {
+        // identity (canonical keys)
+        external_id: phone ?? email ?? e.id,
+        email,
+        phone,
+        // order (canonical keys)
+        order_id: e.order_id ?? order?.id ?? e.id,
+        total: amountMajor,
+        // TODO: Magic Checkout carries line items + shipping address in the order's
+        // customer_details/notes — map them once confirmed against a real webhook.
+        line_items: [],
+        created_at: e.created_at ? new Date(e.created_at * 1000).toISOString() : new Date().toISOString(),
+        source: 'razorpay_magic_checkout',
+      },
+    }
+  }
+
+  return null
+}
+
+router.post('/razorpay/:projectId', async (req, res) => {
+  const { projectId } = req.params
+  const signature = req.headers['x-razorpay-signature'] as string | undefined
+  const eventId = req.headers['x-razorpay-event-id'] as string | undefined
+  const rawBody = req.body as Buffer
+
+  if (!signature) {
+    res.status(400).json({ success: false, error: 'Missing Razorpay signature' })
+    return
+  }
+
+  try {
+    // Per-project webhook secret from settings.integrations.razorpay.
+    const [project] = await db
+      .select({ settings: projects.settings })
+      .from(projects)
+      .where(eq(projects.id, projectId))
+      .limit(1)
+    const settings = (project?.settings ?? {}) as Record<string, unknown>
+    const integrations = (settings.integrations ?? {}) as Record<string, { webhookSecret?: string }>
+    const secret = integrations.razorpay?.webhookSecret
+    if (!secret) {
+      res.status(404).json({ success: false, error: 'Razorpay not configured for this project' })
+      return
+    }
+
+    // HMAC-SHA256 hex over the raw body, timing-safe compare.
+    const computed = crypto.createHmac('sha256', secret).update(rawBody).digest('hex')
+    const sigBuf = Buffer.from(signature)
+    const computedBuf = Buffer.from(computed)
+    if (sigBuf.length !== computedBuf.length || !crypto.timingSafeEqual(sigBuf, computedBuf)) {
+      console.error(`Razorpay HMAC verification failed for project ${projectId}`)
+      res.status(401).json({ success: false, error: 'Signature verification failed' })
+      return
+    }
+
+    // Idempotency on Razorpay's event id.
+    if (eventId) {
+      const dedupKey = `${WEBHOOK_DEDUP_PREFIX}rzp:${eventId}`
+      const fresh = await redis.set(dedupKey, '1', 'EX', WEBHOOK_DEDUP_TTL, 'NX')
+      if (!fresh) {
+        res.status(200).json({ success: true })
+        return
+      }
+    }
+
+    const body = JSON.parse(rawBody.toString('utf-8')) as Record<string, unknown>
+    const event = String(body.event ?? '')
+    const normalized = normalizeRazorpay(event, body)
+
+    // Respond fast; Razorpay retries on slow/failed responses.
+    res.status(200).json({ success: true })
+
+    if (!normalized) {
+      console.log(`Razorpay webhook ignored (unmapped event: ${event}) for project ${projectId}`)
+      return
+    }
+
+    console.log(`Razorpay webhook: ${event} → ${normalized.eventName} for project ${projectId}`)
+    processWebhookEvent(projectId, normalized.eventName, normalized.payload).catch(err => {
+      console.error(`Razorpay event processing failed for ${normalized.eventName}:`, err)
+      const dlqEntry = JSON.stringify({
+        source: 'razorpay', eventId, projectId, event, eventName: normalized.eventName,
+        error: err instanceof Error ? err.message : String(err), failedAt: new Date().toISOString(),
+      })
+      redis.lpush(`${DLQ_PREFIX}${projectId}`, dlqEntry).catch(() => {})
+      redis.ltrim(`${DLQ_PREFIX}${projectId}`, 0, 999).catch(() => {})
+    })
+  } catch (err) {
+    console.error('Razorpay webhook processing error:', err)
+    res.status(200).json({ success: true })
+  }
+})
 
 export default router
 

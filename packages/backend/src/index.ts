@@ -100,6 +100,8 @@ app.use(compression())
 
 // Raw body for Shopify webhook HMAC verification — must be before JSON parser
 app.use('/api/webhooks/shopify', express.raw({ type: 'application/json' }))
+// Razorpay Magic Checkout webhooks — signature is a hex HMAC over the raw body
+app.use('/api/webhooks/razorpay', express.raw({ type: 'application/json' }))
 // Resend webhooks use svix HMAC signing — verification needs the raw body
 app.use('/api/webhooks/resend', express.raw({ type: 'application/json' }))
 
