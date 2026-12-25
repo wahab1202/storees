@@ -7,7 +7,7 @@ import { syncWhatsappTemplatesForProject } from './whatsappTemplateSyncService.j
 
 const GRAPH_BASE = 'https://graph.facebook.com/v23.0'
 
-export type MetaWaCreds = { phoneNumberId: string; wabaId: string; accessToken: string }
+export type MetaWaCreds = { phoneNumberId: string; wabaId: string; accessToken: string; appSecret?: string }
 
 /**
  * Register a number for the Cloud API and set its 2-step-verification PIN
@@ -97,6 +97,10 @@ export async function linkMetaWhatsappAccount(
   }
   if (numberInfo.display_phone_number) waConfig.waNumber = numberInfo.display_phone_number
   if (numberInfo.verified_name) waConfig.verifiedName = numberInfo.verified_name
+  // Optional: the tenant's Meta app secret, encrypted — enables X-Hub-Signature-256
+  // verification of inbound webhooks (manual-token tenants sign with their own app).
+  const appSecret = String(creds.appSecret ?? '').trim()
+  if (appSecret) waConfig.appSecret = encrypt(appSecret)
 
   // 3. Subscribe our app to the WABA for status + inbound webhooks (non-fatal).
   let webhookRegistered = false
