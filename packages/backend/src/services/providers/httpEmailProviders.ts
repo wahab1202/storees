@@ -1,4 +1,4 @@
-import type { EmailProvider, EmailSendCommand, EmailSendResult } from '../emailProviderRegistry.js'
+import type { EmailProvider, EmailSendCommand, EmailSendResult, DomainDnsRecord, DomainRegistration } from '../emailProviderRegistry.js'
 import { createHash, createHmac } from 'node:crypto'
 
 function authHeader(prefix: string, token: string | undefined): string {
@@ -204,6 +204,79 @@ export const sesEmailProvider: EmailProvider = {
     const data = await resp.json() as { MessageId?: string }
     return { provider: 'ses', messageId: data.MessageId ?? `ses:${Date.now()}` }
   },
+
+  registerDomain: (domain, config) => sesRegisterDomain(domain, config),
+  checkDomainStatus: (_id, domain, config) => sesCheckDomainStatus(domain, config),
+}
+
+type SesConfig = { region?: string; accessKeyId?: string; secretAccessKey?: string; apiKey?: string; apiSecret?: string; sessionToken?: string }
+
+/** Signed SES v2 API request (reuses the SigV4 helpers above). Returns the raw Response. */
+async function sesV2Request(method: 'GET' | 'POST', path: string, bodyObj: unknown | null, config: SesConfig): Promise<Response> {
+  const region = config.region || 'us-east-1'
+  const accessKeyId = config.accessKeyId || config.apiKey || ''
+  const secretAccessKey = config.secretAccessKey || config.apiSecret || ''
+  if (!accessKeyId || !secretAccessKey) {
+    throw new Error('Amazon SES accessKeyId and secretAccessKey are required')
+  }
+  const host = `email.${region}.amazonaws.com`
+  const payload = bodyObj != null ? JSON.stringify(bodyObj) : ''
+  const amzDate = toAmzDate(new Date())
+  const dateStamp = amzDate.slice(0, 8)
+  const baseHeaders: Record<string, string> = { host, 'x-amz-date': amzDate }
+  if (method === 'POST') baseHeaders['content-type'] = 'application/json'
+  if (config.sessionToken) baseHeaders['x-amz-security-token'] = config.sessionToken
+  const signedHeaders = Object.keys(baseHeaders).sort().join(';')
+  const canonicalHeaders = Object.keys(baseHeaders).sort().map(k => `${k}:${baseHeaders[k].trim()}\n`).join('')
+  const credentialScope = `${dateStamp}/${region}/ses/aws4_request`
+  const canonicalRequest = [method, path, '', canonicalHeaders, signedHeaders, sha256(payload)].join('\n')
+  const stringToSign = ['AWS4-HMAC-SHA256', amzDate, credentialScope, sha256(canonicalRequest)].join('\n')
+  const signingKey = hmacBuffer(hmacBuffer(hmacBuffer(hmacBuffer(`AWS4${secretAccessKey}`, dateStamp), region), 'ses'), 'aws4_request')
+  const signature = hmacHex(signingKey, stringToSign)
+  return fetch(`https://${host}${path}`, {
+    method,
+    headers: {
+      ...Object.fromEntries(Object.entries(baseHeaders).map(([k, v]) => [headerCase(k), v])),
+      Authorization: `AWS4-HMAC-SHA256 Credential=${accessKeyId}/${credentialScope}, SignedHeaders=${signedHeaders}, Signature=${signature}`,
+    },
+    ...(payload ? { body: payload } : {}),
+  })
+}
+
+// Easy-DKIM tokens → the three CNAME records the tenant publishes.
+function sesDkimRecords(domain: string, tokens: string[]): DomainDnsRecord[] {
+  return tokens.map(t => ({
+    type: 'CNAME',
+    name: `${t}._domainkey.${domain}`,
+    value: `${t}.dkim.amazonses.com`,
+    status: 'pending',
+  }))
+}
+
+type SesIdentity = { VerifiedForSendingStatus?: boolean; DkimAttributes?: { Status?: string; Tokens?: string[] } }
+
+async function sesCheckDomainStatus(domain: string, config: SesConfig): Promise<DomainRegistration> {
+  const resp = await sesV2Request('GET', `/v2/email/identities/${encodeURIComponent(domain)}`, null, config)
+  if (resp.status === 404) {
+    return { providerDomainId: domain, records: [], status: 'not_started', verified: false }
+  }
+  if (!resp.ok) throw new Error(`Amazon SES identity lookup failed (${resp.status}): ${await readError(resp)}`)
+  const data = await resp.json() as SesIdentity
+  const dkimStatus = data.DkimAttributes?.Status
+  const tokens = data.DkimAttributes?.Tokens ?? []
+  const verified = data.VerifiedForSendingStatus === true && dkimStatus === 'SUCCESS'
+  const status = verified ? 'verified' : dkimStatus === 'FAILED' ? 'failed' : 'pending'
+  return { providerDomainId: domain, records: sesDkimRecords(domain, tokens), status, verified }
+}
+
+async function sesRegisterDomain(domain: string, config: SesConfig): Promise<DomainRegistration> {
+  // Create the domain identity with Easy DKIM (default). Already-exists is fine —
+  // we read the current status either way via GetEmailIdentity below.
+  const resp = await sesV2Request('POST', '/v2/email/identities', { EmailIdentity: domain }, config)
+  if (!resp.ok && resp.status !== 409 && resp.status !== 400) {
+    throw new Error(`Amazon SES identity create failed (${resp.status}): ${await readError(resp)}`)
+  }
+  return sesCheckDomainStatus(domain, config)
 }
 
 function sha256(value: string): string {

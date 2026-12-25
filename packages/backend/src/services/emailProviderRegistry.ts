@@ -26,9 +26,31 @@ export type EmailSendResult = {
   provider: string
 }
 
+// Per-tenant sending-domain management (optional per provider). A provider that
+// supports branded domains implements both: registerDomain creates the identity
+// and returns the DNS records the tenant must publish; checkDomainStatus refreshes
+// verification. providerDomainId is the provider's handle for the domain (Resend's
+// domain id; for SES the domain name itself).
+export type DomainDnsRecord = {
+  type: string
+  name: string
+  value: string
+  ttl?: number | string
+  priority?: number
+  status?: string
+}
+export type DomainRegistration = {
+  providerDomainId: string
+  records: DomainDnsRecord[]
+  status: string // 'not_started' | 'pending' | 'verified' | 'failed'
+  verified: boolean
+}
+
 export type EmailProvider = {
   name: string
   send(command: EmailSendCommand, config: Record<string, string>): Promise<EmailSendResult | null>
+  registerDomain?(domain: string, config: Record<string, string>): Promise<DomainRegistration>
+  checkDomainStatus?(providerDomainId: string, domain: string, config: Record<string, string>): Promise<DomainRegistration>
 }
 
 type EmailProviderConfig = {
