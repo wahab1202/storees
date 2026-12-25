@@ -57,6 +57,29 @@ export type ReputationStatus = {
   sample: number
 }
 
+/**
+ * Pure: daily send cap for a domain of a given age in days. null age (no verified
+ * domain) → -1 (shared pool, uncapped). Beyond the ramp → -1 (warm). Unit-tested.
+ */
+export function warmupCapForAgeDays(ageDays: number | null): number {
+  if (ageDays == null) return -1
+  return ageDays >= WARMUP_RAMP.length ? -1 : WARMUP_RAMP[Math.max(0, ageDays)]
+}
+
+/** Pure: complaint/bounce rates + sample → health verdict. Unit-tested. */
+export function evaluateReputation(sample: number, complaintCount: number, bounceCount: number): ReputationStatus {
+  const denom = Math.max(sample, 1)
+  const complaintRate = complaintCount / denom
+  const bounceRate = bounceCount / denom
+  if (sample >= MIN_SAMPLE && complaintRate > COMPLAINT_RATE_MAX) {
+    return { healthy: false, reason: 'high_complaint_rate', complaintRate, bounceRate, sample }
+  }
+  if (sample >= MIN_SAMPLE && bounceRate > HARD_BOUNCE_RATE_MAX) {
+    return { healthy: false, reason: 'high_bounce_rate', complaintRate, bounceRate, sample }
+  }
+  return { healthy: true, complaintRate, bounceRate, sample }
+}
+
 /** Daily send cap for a project's current domain age. -1 = unlimited (warm or shared pool). */
 export async function getWarmupCap(projectId: string): Promise<number> {
   const hit = capCache.get(projectId)
@@ -68,12 +91,10 @@ export async function getWarmupCap(projectId: string): Promise<number> {
     .where(eq(projects.id, projectId))
     .limit(1)
 
-  let cap = -1
-  if (row?.verifiedAt) {
-    const days = Math.floor((Date.now() - new Date(row.verifiedAt).getTime()) / 86_400_000)
-    cap = days >= WARMUP_RAMP.length ? -1 : WARMUP_RAMP[Math.max(0, days)]
-  }
-  // No verified domain → shared pool, no warm-up cap (trial caps bound volume).
+  const ageDays = row?.verifiedAt
+    ? Math.floor((Date.now() - new Date(row.verifiedAt).getTime()) / 86_400_000)
+    : null
+  const cap = warmupCapForAgeDays(ageDays)
 
   capCache.set(projectId, { cap, exp: Date.now() + CAP_TTL_MS })
   return cap
@@ -135,21 +156,7 @@ export async function getReputationStatus(projectId: string): Promise<Reputation
     )),
   ])
 
-  const complaintCount = Number(complaints[0]?.c ?? 0)
-  const bounceCount = Number(bounces[0]?.c ?? 0)
-  const denom = Math.max(sample, 1)
-  const complaintRate = complaintCount / denom
-  const bounceRate = bounceCount / denom
-
-  let status: ReputationStatus
-  if (sample >= MIN_SAMPLE && complaintRate > COMPLAINT_RATE_MAX) {
-    status = { healthy: false, reason: 'high_complaint_rate', complaintRate, bounceRate, sample }
-  } else if (sample >= MIN_SAMPLE && bounceRate > HARD_BOUNCE_RATE_MAX) {
-    status = { healthy: false, reason: 'high_bounce_rate', complaintRate, bounceRate, sample }
-  } else {
-    status = { healthy: true, complaintRate, bounceRate, sample }
-  }
-
+  const status = evaluateReputation(sample, Number(complaints[0]?.c ?? 0), Number(bounces[0]?.c ?? 0))
   repCache.set(projectId, { status, exp: Date.now() + REP_TTL_MS })
   return status
 }
