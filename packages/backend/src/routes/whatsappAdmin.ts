@@ -771,13 +771,14 @@ router.get('/ctwa-attributions', requireProjectId, async (req, res) => {
  */
 router.post('/connect-meta', requireProjectId, async (req, res) => {
   try {
-    const { phoneNumberId, wabaId, accessToken } = (req.body ?? {}) as {
-      phoneNumberId?: string; wabaId?: string; accessToken?: string
+    const { phoneNumberId, wabaId, accessToken, appSecret } = (req.body ?? {}) as {
+      phoneNumberId?: string; wabaId?: string; accessToken?: string; appSecret?: string
     }
     const result = await linkMetaWhatsappAccount(req.projectId!, {
       phoneNumberId: String(phoneNumberId ?? ''),
       wabaId: String(wabaId ?? ''),
       accessToken: String(accessToken ?? ''),
+      appSecret: appSecret ? String(appSecret) : undefined,
     })
     if (!result.ok) return res.status(400).json({ success: false, error: result.error })
     res.json({ success: true, data: { connected: true, ...result.data } })

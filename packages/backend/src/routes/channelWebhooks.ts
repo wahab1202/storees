@@ -1,4 +1,5 @@
 import { Router } from 'express'
+import crypto from 'node:crypto'
 import { metaWhatsappProvider } from '../services/providers/metaWhatsappProvider.js'
 import { gupshupWhatsappProvider } from '../services/providers/gupshupProvider.js'
 import { twilioWhatsappProvider } from '../services/providers/twilioProvider.js'
@@ -252,7 +253,41 @@ router.get('/whatsapp', (req, res) => {
 // POST — delivery receipts AND inbound messages
 router.post('/whatsapp', async (req, res) => {
   try {
-    const body = req.body as {
+    // Raw body (this route is mounted with express.raw) → verify signature, then parse.
+    const rawBuf = req.body as Buffer
+    const parsedBody = Buffer.isBuffer(rawBuf) ? JSON.parse(rawBuf.toString('utf-8')) : rawBuf
+
+    // X-Hub-Signature-256: HMAC-SHA256 of the raw body with the tenant's Meta app
+    // secret. Resolve the tenant from the payload's phone_number_id and verify ONLY
+    // when the app secret is configured — manual-token tenants use their own Meta app,
+    // so we can't verify until they store it (settings.channels.whatsapp.config.appSecret),
+    // and we fall back to a global META_APP_SECRET if set. When neither exists we process
+    // as before (logged unverified) so this is backward compatible.
+    if (Buffer.isBuffer(rawBuf)) {
+      const pnId = parsedBody?.entry?.[0]?.changes?.[0]?.value?.metadata?.phone_number_id ?? null
+      const sigProjectId = pnId ? await findProjectByMetaPhoneNumberId(pnId) : null
+      let appSecret: string | null = null
+      if (sigProjectId) {
+        const ch = await getChannelProvider(sigProjectId, 'whatsapp')
+        const enc = (ch?.config as Record<string, string> | undefined)?.appSecret
+        if (enc) { try { appSecret = decrypt(enc) } catch { appSecret = null } }
+      }
+      if (!appSecret && process.env.META_APP_SECRET) appSecret = process.env.META_APP_SECRET
+      if (appSecret) {
+        const header = (req.headers['x-hub-signature-256'] as string | undefined) ?? ''
+        const expected = 'sha256=' + crypto.createHmac('sha256', appSecret).update(rawBuf).digest('hex')
+        const hb = Buffer.from(header)
+        const eb = Buffer.from(expected)
+        if (hb.length !== eb.length || !crypto.timingSafeEqual(hb, eb)) {
+          console.error(`[whatsapp/meta] X-Hub-Signature-256 verification failed (project ${sigProjectId ?? 'unknown'})`)
+          return res.sendStatus(401)
+        }
+      } else {
+        console.warn('[whatsapp/meta] inbound not signature-verified — no Meta app secret configured for this tenant')
+      }
+    }
+
+    const body = parsedBody as {
       entry?: Array<{
         id?: string  // WABA id for template events
         changes?: Array<{
