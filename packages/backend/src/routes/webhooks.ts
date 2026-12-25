@@ -8,6 +8,7 @@ import { verifyHmac } from '../services/shopifyService.js'
 import { processWebhookEvent } from '../services/eventProcessor.js'
 import { handleProductWebhook, handleCollectionWebhook } from '../services/catalogService.js'
 import { resolveCustomerId, exportCustomerData, eraseCustomer, purgeShopData } from '../services/dataSubjectService.js'
+import { normalizeRazorpay } from '../services/razorpayNormalize.js'
 import { redis } from '../services/redis.js'
 
 const router = Router()
@@ -399,101 +400,7 @@ async function deliveryFromTracking(
 // Signature: Razorpay sends `x-razorpay-signature` = hex HMAC-SHA256 of the raw
 // body with the webhook secret (note: hex, unlike Shopify's base64).
 
-type RazorpayAddress = {
-  name?: string; line1?: string; line2?: string; city?: string; state?: string
-  zipcode?: string; country?: string; contact?: string
-}
-type RazorpayEntity = {
-  id?: string
-  email?: string | null
-  contact?: string | null       // E.164 phone, e.g. +919876543210
-  amount?: number               // paise (minor units)
-  order_id?: string
-  created_at?: number           // unix seconds
-  notes?: Record<string, unknown>
-  // Magic Checkout enriches the ORDER entity with the buyer's details.
-  customer_details?: {
-    name?: string; email?: string; contact?: string
-    shipping_address?: RazorpayAddress; billing_address?: RazorpayAddress
-  }
-}
-
-function splitName(full?: string | null): { first_name?: string; last_name?: string } {
-  const n = (full ?? '').trim()
-  if (!n) return {}
-  const i = n.indexOf(' ')
-  return i === -1 ? { first_name: n } : { first_name: n.slice(0, i), last_name: n.slice(i + 1) }
-}
-
-// A paid/confirmed order. order.paid (prepaid) carries both entities; order.placed is
-// the COD confirmation; payment.captured carries only the payment entity.
-const RZP_ORDER_PLACED = new Set(['payment.captured', 'order.paid', 'order.placed'])
-
-/**
- * Razorpay event → canonical Storees event + a payload shaped for processWebhookEvent
- * (canonical-first keys: email/phone/first_name/order_id/total/line_items/created_at).
- *
- * Contact comes from the ORDER's customer_details when present (Magic Checkout), else
- * the payment entity. Magic Checkout webhooks carry NO line items (those exist only at
- * order-create / in notes), and there is NO abandoned-cart webhook — `order.created`
- * (an order made before payment) is the phone-capture / abandonment signal, mapped to
- * checkout_started so the abandoned-cart flow can act on it.
- */
-function normalizeRazorpay(event: string, body: Record<string, unknown>): { eventName: string; payload: Record<string, unknown> } | null {
-  const payloadWrap = body.payload as Record<string, unknown> | undefined
-  const payment = (payloadWrap?.payment as Record<string, unknown> | undefined)?.entity as RazorpayEntity | undefined
-  const order = (payloadWrap?.order as Record<string, unknown> | undefined)?.entity as RazorpayEntity | undefined
-  const cust = order?.customer_details
-  const money = payment ?? order
-  const ship = cust?.shipping_address
-
-  const phone = cust?.contact ?? payment?.contact ?? ship?.contact ?? null
-  const email = cust?.email ?? payment?.email ?? null
-  if (!phone && !email) return null // nothing to identify the buyer by
-
-  // Razorpay amounts are paise (minor units); the canonical pipeline stores the
-  // major-unit value Shopify emits (e.g. 499.00), so divide by 100.
-  const base: Record<string, unknown> = {
-    external_id: phone ?? email ?? money?.id,
-    email,
-    phone,
-    ...splitName(cust?.name ?? ship?.name),
-    ...(ship?.city ? { city: ship.city } : {}),
-    ...(ship?.state ? { region: ship.state } : {}),
-    created_at: money?.created_at ? new Date(money.created_at * 1000).toISOString() : new Date().toISOString(),
-    source: 'razorpay_magic_checkout',
-    ...(ship ? { shipping_address: ship } : {}),
-    ...(order?.notes ?? payment?.notes ? { notes: order?.notes ?? payment?.notes } : {}),
-  }
-
-  if (RZP_ORDER_PLACED.has(event)) {
-    return {
-      eventName: 'order_placed',
-      payload: {
-        ...base,
-        order_id: payment?.order_id ?? order?.id ?? money?.id,
-        total: money?.amount != null ? money.amount / 100 : 0,
-        line_items: [], // not present in Magic Checkout webhooks (only at order-create)
-      },
-    }
-  }
-
-  // Order created but not yet paid → abandonment candidate. Captures the phone even
-  // when the buyer never completes payment (Bitespeed-style first-party capture).
-  if (event === 'order.created') {
-    return {
-      eventName: 'checkout_started',
-      payload: {
-        ...base,
-        checkout_id: order?.id ?? money?.id,
-        total: order?.amount != null ? order.amount / 100 : 0,
-        line_items: [],
-      },
-    }
-  }
-
-  return null
-}
+// Razorpay payload → canonical event mapping lives in a pure, unit-tested module.
 
 router.post('/razorpay/:projectId', async (req, res) => {
   const { projectId } = req.params
