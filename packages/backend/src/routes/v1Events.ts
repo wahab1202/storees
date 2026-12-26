@@ -9,6 +9,7 @@ import { rateLimiter } from '../middleware/rateLimiter.js'
 import { eventsQueue, metricsQueue, customerAggregateQueue, publishEvent, publishEvents } from '../services/queue.js'
 import { resolveCustomer as resolveCustomerService } from '../services/customerService.js'
 import { linkAnonymousSession } from '../services/anonymousSessionService.js'
+import { recordTouchpoint } from '../services/adTouchpointService.js'
 import { setCrossBrandConsent } from '../services/globalIdentityService.js'
 import type { EventIngestionPayload } from '@storees/shared'
 import { projectVocabulary } from '../services/projectVocabulary.js'
@@ -1010,6 +1011,41 @@ router.post('/identify', async (req: Request, res: Response) => {
   } catch (err) {
     console.error('Identify error:', err)
     res.status(500).json({ success: false, error: 'Failed to link session' })
+  }
+})
+
+/**
+ * POST /api/v1/touchpoint — the browser SDK calls this on an ad landing with the
+ * click ids + UTMs it read from the URL (plus _fbp). Records an anonymous ad
+ * touchpoint (only paid visits are stored). Public-key authed like the rest of /v1.
+ */
+router.post('/touchpoint', async (req: Request, res: Response) => {
+  try {
+    const projectId = req.projectId!
+    const b = (req.body ?? {}) as Record<string, string | undefined>
+    const id = await recordTouchpoint(projectId, {
+      sessionId: b.session_id ?? null,
+      deviceId: b.device_id ?? null,
+      customerId: b.customer_id ?? null,
+      landingUrl: b.landing_url ?? b.url ?? null,
+      pageUrl: b.page_url ?? null,
+      referrerUrl: b.referrer ?? null,
+      fbclid: b.fbclid ?? null,
+      gclid: b.gclid ?? null,
+      gbraid: b.gbraid ?? null,
+      wbraid: b.wbraid ?? null,
+      fbp: b.fbp ?? null,
+      utmSource: b.utm_source ?? null,
+      utmMedium: b.utm_medium ?? null,
+      utmCampaign: b.utm_campaign ?? null,
+      utmContent: b.utm_content ?? null,
+      utmTerm: b.utm_term ?? null,
+      utmId: b.utm_id ?? null,
+    })
+    res.json({ success: true, data: { recorded: !!id, touchpointId: id } })
+  } catch (err) {
+    console.error('[v1/touchpoint] error:', err)
+    res.status(500).json({ success: false, error: 'Failed to record touchpoint' })
   }
 })
 

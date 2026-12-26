@@ -74,6 +74,17 @@ export function startIdentityMergeWorker(): Worker {
         RETURNING id, event_name, properties, timestamp
       `)
 
+      // 1b. Back-attribute prior anonymous AD TOUCHPOINTS to the customer (same
+      //     session/device). No lookback cap — touchpoints are retained and the
+      //     attribution lookback is applied later at credit time.
+      await db.execute(sql`
+        UPDATE ad_touchpoints
+        SET customer_id = ${customerId}
+        WHERE project_id = ${projectId}
+          AND ${matchPredicate}
+          AND customer_id IS NULL
+      `).catch(err => console.error('[identity-merge] touchpoint backfill failed:', err))
+
       const attributed = updated.rows as Array<{
         id: string
         event_name: string
