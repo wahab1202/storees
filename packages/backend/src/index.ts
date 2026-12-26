@@ -7,6 +7,7 @@ import compression from 'compression'
 import integrationRoutes from './routes/integrations.js'
 import webhookRoutes from './routes/webhooks.js'
 import customerRoutes from './routes/customers.js'
+import attributionRoutes from './routes/attribution.js'
 import segmentRoutes from './routes/segments.js'
 import dashboardRoutes from './routes/dashboard.js'
 import flowRoutes from './routes/flows.js'
@@ -174,6 +175,7 @@ app.use('/u', unsubscribeRoutes)
 // Admin panel routes — protected by requireAuth middleware
 app.use('/api/integrations', requireAuth, integrationRoutes)
 app.use('/api/customers', requireAuth, customerRoutes)
+app.use('/api/attribution', requireAuth, attributionRoutes)
 app.use('/api/segments', requireAuth, segmentRoutes)
 app.use('/api/dashboard', requireAuth, dashboardRoutes)
 app.use('/api/flows', requireAuth, flowRoutes)
