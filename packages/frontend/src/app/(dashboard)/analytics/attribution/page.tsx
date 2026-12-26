@@ -1,0 +1,349 @@
+'use client'
+
+import { useMemo, useState } from 'react'
+import { cn } from '@/lib/utils'
+import { toast } from 'sonner'
+import {
+  Target,
+  TrendingUp,
+  Loader2,
+  Plus,
+  RefreshCw,
+  Link2,
+  CircleDollarSign,
+  ShoppingCart,
+} from 'lucide-react'
+import {
+  useAdPerformance,
+  useAdConnections,
+  useConnectMeta,
+  useSyncConnection,
+  type AdLevel,
+  type AdPerfRow,
+} from '@/hooks/useAttribution'
+
+const DATE_RANGES = [
+  { value: '7', label: 'Last 7 days' },
+  { value: '14', label: 'Last 14 days' },
+  { value: '30', label: 'Last 30 days' },
+  { value: '90', label: 'Last 90 days' },
+]
+
+const LEVELS: { value: AdLevel; label: string }[] = [
+  { value: 'campaign', label: 'Campaign' },
+  { value: 'adset', label: 'Ad set' },
+  { value: 'ad', label: 'Ad' },
+]
+
+function ymd(d: Date): string {
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+}
+
+export default function AttributionPage() {
+  const [dateRange, setDateRange] = useState('30')
+  const [level, setLevel] = useState<AdLevel>('campaign')
+
+  const { since, until } = useMemo(() => {
+    const days = Number(dateRange)
+    const u = new Date()
+    const s = new Date(Date.now() - days * 24 * 60 * 60 * 1000)
+    return { since: ymd(s), until: ymd(u) }
+  }, [dateRange])
+
+  const perf = useAdPerformance({ since, until, level })
+  const connections = useAdConnections()
+
+  const currency = connections.data?.data?.find(c => c.currency)?.currency ?? 'USD'
+  const fmtMoney = useMemo(() => {
+    try {
+      return new Intl.NumberFormat(undefined, { style: 'currency', currency, maximumFractionDigits: 0 })
+    } catch {
+      return new Intl.NumberFormat(undefined, { maximumFractionDigits: 0 })
+    }
+  }, [currency])
+  const money = (v: number) => fmtMoney.format(v)
+
+  const rows = perf.data?.data?.rows ?? []
+  const totals = perf.data?.data?.totals
+
+  return (
+    <div>
+      <div className="mb-6 flex items-start justify-between gap-4 flex-wrap">
+        <div>
+          <h1 className="text-xl font-semibold text-heading">Ad Attribution</h1>
+          <p className="text-sm text-text-secondary mt-1">
+            Which Meta &amp; Google campaigns drive revenue — multi-touch CAC &amp; ROAS, time-decay attribution.
+          </p>
+        </div>
+        <div className="flex items-center gap-3">
+          <select
+            value={level}
+            onChange={(e) => setLevel(e.target.value as AdLevel)}
+            className="px-3 py-2 border border-border rounded-lg text-sm text-text-primary bg-white"
+          >
+            {LEVELS.map(l => <option key={l.value} value={l.value}>{l.label}</option>)}
+          </select>
+          <select
+            value={dateRange}
+            onChange={(e) => setDateRange(e.target.value)}
+            className="px-3 py-2 border border-border rounded-lg text-sm text-text-primary bg-white"
+          >
+            {DATE_RANGES.map(d => <option key={d.value} value={d.value}>{d.label}</option>)}
+          </select>
+        </div>
+      </div>
+
+      {/* KPI cards */}
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 mb-6">
+        <Kpi label="Ad spend" value={totals ? money(totals.spend) : '—'} icon={CircleDollarSign} loading={perf.isLoading} />
+        <Kpi label="Attributed revenue" value={totals ? money(totals.revenue) : '—'} icon={TrendingUp} loading={perf.isLoading} />
+        <Kpi
+          label="Blended ROAS"
+          value={totals?.roas != null ? `${totals.roas}x` : '—'}
+          icon={Target}
+          loading={perf.isLoading}
+          tone={totals?.roas != null ? (totals.roas >= 1 ? 'good' : 'bad') : undefined}
+        />
+        <Kpi label="Attributed orders" value={totals ? String(totals.orders) : '—'} icon={ShoppingCart} loading={perf.isLoading} />
+      </div>
+
+      {/* Performance table */}
+      <div className="bg-white border border-border rounded-xl overflow-hidden mb-6">
+        <div className="px-6 py-4 border-b border-border">
+          <h2 className="text-sm font-semibold text-heading">Performance by {LEVELS.find(l => l.value === level)?.label.toLowerCase()}</h2>
+        </div>
+
+        {perf.isLoading ? (
+          <div className="p-12 flex items-center justify-center text-text-muted">
+            <Loader2 className="w-5 h-5 animate-spin" />
+          </div>
+        ) : perf.isError ? (
+          <div className="p-12 text-center text-sm text-red-500">Failed to load ad performance.</div>
+        ) : rows.length === 0 ? (
+          <div className="p-12 text-center">
+            <Target className="w-10 h-10 text-text-muted mx-auto mb-3" />
+            <p className="text-sm text-text-secondary">
+              No attributed ad activity in this window. Connect an ad account below and sync, then revenue from ad-driven
+              customers will roll up here.
+            </p>
+          </div>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full text-sm">
+              <thead>
+                <tr className="text-left text-xs text-text-secondary border-b border-border">
+                  <th className="px-6 py-3 font-medium">Name</th>
+                  <th className="px-4 py-3 font-medium text-right">Spend</th>
+                  <th className="px-4 py-3 font-medium text-right">Impr.</th>
+                  <th className="px-4 py-3 font-medium text-right">Clicks</th>
+                  <th className="px-4 py-3 font-medium text-right">Attr. revenue</th>
+                  <th className="px-4 py-3 font-medium text-right">Orders</th>
+                  <th className="px-4 py-3 font-medium text-right">CAC</th>
+                  <th className="px-6 py-3 font-medium text-right">ROAS</th>
+                </tr>
+              </thead>
+              <tbody>
+                {rows.map((r: AdPerfRow) => (
+                  <tr key={r.externalId} className="border-b border-border last:border-0 hover:bg-surface">
+                    <td className="px-6 py-3">
+                      <span className="font-medium text-heading">{r.name ?? r.externalId}</span>
+                      {r.name && <span className="block text-xs text-text-muted">{r.externalId}</span>}
+                    </td>
+                    <td className="px-4 py-3 text-right tabular-nums text-text-primary">{money(r.spend)}</td>
+                    <td className="px-4 py-3 text-right tabular-nums text-text-secondary">{r.impressions.toLocaleString()}</td>
+                    <td className="px-4 py-3 text-right tabular-nums text-text-secondary">{r.clicks.toLocaleString()}</td>
+                    <td className="px-4 py-3 text-right tabular-nums text-text-primary">{money(r.revenue)}</td>
+                    <td className="px-4 py-3 text-right tabular-nums text-text-secondary">{r.orders}</td>
+                    <td className="px-4 py-3 text-right tabular-nums text-text-primary">{r.cac != null ? money(r.cac) : '—'}</td>
+                    <td className="px-6 py-3 text-right">
+                      {r.roas != null ? (
+                        <span className={cn(
+                          'inline-block px-2 py-0.5 rounded-md text-xs font-semibold tabular-nums',
+                          r.roas >= 1 ? 'bg-green-50 text-green-700' : 'bg-red-50 text-red-600',
+                        )}>
+                          {r.roas}x
+                        </span>
+                      ) : <span className="text-text-muted">—</span>}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+              {totals && (
+                <tfoot>
+                  <tr className="border-t border-border bg-surface font-medium">
+                    <td className="px-6 py-3 text-heading">Total</td>
+                    <td className="px-4 py-3 text-right tabular-nums text-heading">{money(totals.spend)}</td>
+                    <td className="px-4 py-3 text-right tabular-nums text-text-secondary">{totals.impressions.toLocaleString()}</td>
+                    <td className="px-4 py-3 text-right tabular-nums text-text-secondary">{totals.clicks.toLocaleString()}</td>
+                    <td className="px-4 py-3 text-right tabular-nums text-heading">{money(totals.revenue)}</td>
+                    <td className="px-4 py-3 text-right tabular-nums text-text-secondary">{totals.orders}</td>
+                    <td className="px-4 py-3 text-right tabular-nums text-heading">{totals.cac != null ? money(totals.cac) : '—'}</td>
+                    <td className="px-6 py-3 text-right tabular-nums text-heading">{totals.roas != null ? `${totals.roas}x` : '—'}</td>
+                  </tr>
+                </tfoot>
+              )}
+            </table>
+          </div>
+        )}
+      </div>
+
+      <ConnectionsPanel />
+    </div>
+  )
+}
+
+function Kpi({ label, value, icon: Icon, loading, tone }: {
+  label: string
+  value: string
+  icon: typeof Target
+  loading?: boolean
+  tone?: 'good' | 'bad'
+}) {
+  return (
+    <div className="bg-white border border-border rounded-xl p-4">
+      <div className="flex items-center gap-2 mb-2">
+        <Icon className="w-4 h-4 text-text-muted" />
+        <p className="text-xs text-text-secondary">{label}</p>
+      </div>
+      {loading ? (
+        <div className="h-6 w-20 bg-surface rounded animate-pulse" />
+      ) : (
+        <p className={cn(
+          'text-xl font-bold',
+          tone === 'good' ? 'text-green-600' : tone === 'bad' ? 'text-red-500' : 'text-heading',
+        )}>
+          {value}
+        </p>
+      )}
+    </div>
+  )
+}
+
+function ConnectionsPanel() {
+  const connections = useAdConnections()
+  const connectMeta = useConnectMeta()
+  const syncConn = useSyncConnection()
+  const [showForm, setShowForm] = useState(false)
+  const [accountId, setAccountId] = useState('')
+  const [token, setToken] = useState('')
+
+  const list = connections.data?.data ?? []
+
+  const connect = async () => {
+    if (!accountId.trim() || !token.trim()) {
+      toast.error('Ad account ID and access token are required')
+      return
+    }
+    try {
+      const res = await connectMeta.mutateAsync({ externalAccountId: accountId.trim(), accessToken: token.trim() })
+      if (res.success) {
+        toast.success('Meta ad account connected')
+        setShowForm(false); setAccountId(''); setToken('')
+      } else {
+        toast.error((res as { error?: string }).error ?? 'Failed to connect')
+      }
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : 'Failed to connect')
+    }
+  }
+
+  const sync = async (id: string) => {
+    try {
+      const res = await syncConn.mutateAsync(id)
+      if (res.success) toast.success('Sync started — spend & entities refreshed')
+      else toast.error((res as { error?: string }).error ?? 'Sync failed')
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : 'Sync failed')
+    }
+  }
+
+  return (
+    <div className="bg-white border border-border rounded-xl overflow-hidden">
+      <div className="px-6 py-4 border-b border-border flex items-center justify-between">
+        <div>
+          <h2 className="text-sm font-semibold text-heading">Ad accounts</h2>
+          <p className="text-xs text-text-secondary mt-0.5">Connect Meta to pull campaigns &amp; daily spend.</p>
+        </div>
+        <button
+          onClick={() => setShowForm(v => !v)}
+          className="px-3 py-1.5 rounded-lg text-sm font-medium border border-border text-text-primary hover:bg-surface flex items-center gap-1.5"
+        >
+          <Plus className="w-4 h-4" /> Connect Meta
+        </button>
+      </div>
+
+      {showForm && (
+        <div className="px-6 py-4 border-b border-border bg-surface/50 space-y-3">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs font-medium text-text-secondary mb-1.5">Ad account ID</label>
+              <input
+                value={accountId}
+                onChange={(e) => setAccountId(e.target.value)}
+                placeholder="act_1234567890"
+                className="w-full px-3 py-2 border border-border rounded-lg text-sm text-text-primary"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-text-secondary mb-1.5">System-user access token</label>
+              <input
+                value={token}
+                onChange={(e) => setToken(e.target.value)}
+                type="password"
+                placeholder="EAAB..."
+                className="w-full px-3 py-2 border border-border rounded-lg text-sm text-text-primary"
+              />
+            </div>
+          </div>
+          <div className="flex justify-end gap-2">
+            <button onClick={() => setShowForm(false)} className="px-3 py-1.5 rounded-lg text-sm text-text-secondary hover:bg-surface">Cancel</button>
+            <button
+              onClick={connect}
+              disabled={connectMeta.isPending}
+              className="px-4 py-1.5 rounded-lg text-sm font-medium bg-accent text-white hover:bg-accent-hover flex items-center gap-1.5 disabled:opacity-50"
+            >
+              {connectMeta.isPending ? <Loader2 className="w-4 h-4 animate-spin" /> : <Link2 className="w-4 h-4" />}
+              Connect
+            </button>
+          </div>
+          <p className="text-[11px] text-text-muted">
+            The token is verified against the Graph API and stored encrypted. The account&apos;s token is never exposed again.
+          </p>
+        </div>
+      )}
+
+      {connections.isLoading ? (
+        <div className="p-8 flex items-center justify-center text-text-muted"><Loader2 className="w-5 h-5 animate-spin" /></div>
+      ) : list.length === 0 ? (
+        <div className="p-8 text-center text-sm text-text-secondary">No ad accounts connected yet.</div>
+      ) : (
+        <div className="divide-y divide-border">
+          {list.map(c => (
+            <div key={c.id} className="px-6 py-3 flex items-center justify-between gap-4">
+              <div className="min-w-0">
+                <div className="flex items-center gap-2">
+                  <span className="text-sm font-medium text-heading capitalize">{c.platform}</span>
+                  <span className={cn(
+                    'text-[11px] px-1.5 py-0.5 rounded',
+                    c.status === 'active' ? 'bg-green-50 text-green-700' : 'bg-amber-50 text-amber-700',
+                  )}>{c.status}</span>
+                </div>
+                <p className="text-xs text-text-muted truncate">
+                  {c.externalAccountId}
+                  {c.lastSyncedAt ? ` · synced ${new Date(c.lastSyncedAt).toLocaleString()}` : ' · never synced'}
+                </p>
+              </div>
+              <button
+                onClick={() => sync(c.id)}
+                disabled={syncConn.isPending}
+                className="px-3 py-1.5 rounded-lg text-sm font-medium border border-border text-text-primary hover:bg-surface flex items-center gap-1.5 disabled:opacity-50 shrink-0"
+              >
+                <RefreshCw className={cn('w-4 h-4', syncConn.isPending && 'animate-spin')} /> Sync
+              </button>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  )
+}

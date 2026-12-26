@@ -15,11 +15,12 @@ import { PredictionsTab } from '@/components/customers/PredictionsTab'
 import { AbandonmentTab } from '@/components/customers/AbandonmentTab'
 import { ConsentTab } from '@/components/customers/ConsentTab'
 import { JourneyTimelineTab } from '@/components/customers/JourneyTimelineTab'
+import { AdJourneyTab } from '@/components/customers/AdJourneyTab'
 import { NextBestActionCard } from '@/components/customers/NextBestActionCard'
 import { DataSubjectCard } from '@/components/customers/DataSubjectCard'
 import { cn } from '@/lib/utils'
 
-const TABS = ['User Info', 'CDP Moat', 'Activity', 'Orders', 'Abandonment', 'Journeys', 'Messages', 'Predictions', 'Consent'] as const
+const TABS = ['User Info', 'CDP Moat', 'Activity', 'Orders', 'Abandonment', 'Journeys', 'Ad Journey', 'Messages', 'Predictions', 'Consent'] as const
 type Tab = (typeof TABS)[number]
 
 function getInitials(name: string | null, email: string | null): string {
@@ -185,6 +186,9 @@ export default function CustomerProfilePage() {
       )}
       {activeTab === 'Journeys' && (
         <JourneysTab trips={tripsRes?.data ?? []} isLoading={tripsLoading} />
+      )}
+      {activeTab === 'Ad Journey' && (
+        <AdJourneyTab customerId={id} />
       )}
       {activeTab === 'Messages' && (
         <MessagesTab messages={messagesRes?.data ?? []} isLoading={messagesLoading} />
