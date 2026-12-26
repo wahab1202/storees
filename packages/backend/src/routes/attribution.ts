@@ -1,14 +1,75 @@
 import { Router } from 'express'
 import { and, eq, desc } from 'drizzle-orm'
 import { db } from '../db/connection.js'
-import { adAttributionCredits } from '../db/schema.js'
+import { adAttributionCredits, adConnections } from '../db/schema.js'
 import { requireProjectId } from '../middleware/projectId.js'
 import { requireRole } from '../middleware/agentScope.js'
 import type { AuthenticatedRequest } from '../middleware/requireAuth.js'
 import { runOrderAttribution } from '../services/adAttributionService.js'
 import type { AttributionModel } from '../services/adAttributionEngine.js'
+import { connectMetaAdAccount, syncMetaConnection } from '../services/metaAdSyncService.js'
+import { getAdPerformance, type AdLevel } from '../services/adPerformanceService.js'
 
 const router = Router()
+
+const AD_LEVELS = new Set<AdLevel>(['campaign', 'adset', 'ad'])
+
+// POST /api/attribution/connections/meta — connect a Meta ad account (admin).
+router.post('/connections/meta', requireRole('admin'), requireProjectId, async (req: AuthenticatedRequest, res) => {
+  try {
+    const { externalAccountId, accessToken } = (req.body ?? {}) as { externalAccountId?: string; accessToken?: string }
+    const result = await connectMetaAdAccount(req.projectId!, { externalAccountId: String(externalAccountId ?? ''), accessToken: String(accessToken ?? '') })
+    if (!result.ok) return res.status(400).json({ success: false, error: result.error })
+    res.json({ success: true, data: result })
+  } catch (err) {
+    console.error('[attribution/connect-meta] error:', err)
+    res.status(500).json({ success: false, error: 'Failed to connect Meta ad account' })
+  }
+})
+
+// POST /api/attribution/connections/:id/sync — pull entities + daily stats (admin).
+router.post('/connections/:id/sync', requireRole('admin'), requireProjectId, async (req: AuthenticatedRequest, res) => {
+  try {
+    const result = await syncMetaConnection(req.projectId!, req.params.id as string, { days: Number((req.body ?? {}).days) || undefined })
+    if (!result.ok) return res.status(404).json({ success: false, error: result.reason ?? 'Sync failed' })
+    res.json({ success: true, data: result })
+  } catch (err) {
+    console.error('[attribution/sync] error:', err)
+    res.status(500).json({ success: false, error: (err as Error).message || 'Failed to sync ad account' })
+  }
+})
+
+// GET /api/attribution/connections — list connected ad accounts.
+router.get('/connections', requireProjectId, async (req: AuthenticatedRequest, res) => {
+  try {
+    const rows = await db.select({
+      id: adConnections.id, platform: adConnections.platform, externalAccountId: adConnections.externalAccountId,
+      currency: adConnections.currency, status: adConnections.status, lastSyncedAt: adConnections.lastSyncedAt,
+    }).from(adConnections).where(eq(adConnections.projectId, req.projectId!))
+    res.json({ success: true, data: rows })
+  } catch (err) {
+    console.error('[attribution/connections] error:', err)
+    res.status(500).json({ success: false, error: 'Failed to load connections' })
+  }
+})
+
+// GET /api/attribution/performance?since=&until=&level=campaign — CAC + ROAS rollup.
+router.get('/performance', requireProjectId, async (req: AuthenticatedRequest, res) => {
+  try {
+    const since = String(req.query.since ?? '').trim()
+    const until = String(req.query.until ?? '').trim()
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(since) || !/^\d{4}-\d{2}-\d{2}$/.test(until)) {
+      return res.status(400).json({ success: false, error: 'since and until are required as YYYY-MM-DD' })
+    }
+    const levelRaw = String(req.query.level ?? 'campaign') as AdLevel
+    const level = AD_LEVELS.has(levelRaw) ? levelRaw : 'campaign'
+    const data = await getAdPerformance(req.projectId!, { since, until, level })
+    res.json({ success: true, data })
+  } catch (err) {
+    console.error('[attribution/performance] error:', err)
+    res.status(500).json({ success: false, error: 'Failed to load ad performance' })
+  }
+})
 
 // POST /api/attribution/orders/:orderId/run — credit an order's ad touchpoints.
 // Admin-only. Body: { model? } (defaults to time_decay). Manual trigger for now;
