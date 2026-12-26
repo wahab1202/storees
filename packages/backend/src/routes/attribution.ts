@@ -9,7 +9,7 @@ import { runOrderAttribution } from '../services/adAttributionService.js'
 import type { AttributionModel } from '../services/adAttributionEngine.js'
 import { connectMetaAdAccount, syncMetaConnection } from '../services/metaAdSyncService.js'
 import { connectGoogleAdsAccount, syncGoogleConnection } from '../services/googleAdsSyncService.js'
-import { getAdPerformance, getCustomerJourney, type AdLevel } from '../services/adPerformanceService.js'
+import { getAdPerformance, getCustomerJourney, getSpendOverview, getCustomerAdCosts, type AdLevel } from '../services/adPerformanceService.js'
 
 const router = Router()
 
@@ -96,6 +96,36 @@ router.get('/performance', requireProjectId, async (req: AuthenticatedRequest, r
   } catch (err) {
     console.error('[attribution/performance] error:', err)
     res.status(500).json({ success: false, error: 'Failed to load ad performance' })
+  }
+})
+
+// GET /api/attribution/overview?since=&until= — account-wide daily spend + attributed revenue.
+router.get('/overview', requireProjectId, async (req: AuthenticatedRequest, res) => {
+  try {
+    const since = String(req.query.since ?? '').trim()
+    const until = String(req.query.until ?? '').trim()
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(since) || !/^\d{4}-\d{2}-\d{2}$/.test(until)) {
+      return res.status(400).json({ success: false, error: 'since and until are required as YYYY-MM-DD' })
+    }
+    const data = await getSpendOverview(req.projectId!, { since, until })
+    res.json({ success: true, data })
+  } catch (err) {
+    console.error('[attribution/overview] error:', err)
+    res.status(500).json({ success: false, error: 'Failed to load spend overview' })
+  }
+})
+
+// POST /api/attribution/customer-costs — estimated lifetime ad cost per customer (batch).
+// Body: { customerIds: string[] }. Used to enrich the customer list.
+router.post('/customer-costs', requireProjectId, async (req: AuthenticatedRequest, res) => {
+  try {
+    const ids = (req.body ?? {}).customerIds
+    const customerIds = Array.isArray(ids) ? ids.filter((x: unknown): x is string => typeof x === 'string').slice(0, 500) : []
+    const data = await getCustomerAdCosts(req.projectId!, customerIds)
+    res.json({ success: true, data })
+  } catch (err) {
+    console.error('[attribution/customer-costs] error:', err)
+    res.status(500).json({ success: false, error: 'Failed to load customer ad costs' })
   }
 })
 

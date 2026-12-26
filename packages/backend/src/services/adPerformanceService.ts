@@ -1,4 +1,4 @@
-import { and, eq, asc } from 'drizzle-orm'
+import { and, eq, asc, inArray } from 'drizzle-orm'
 import { db } from '../db/connection.js'
 import { sql } from 'drizzle-orm'
 import { adEntities, adTouchpoints, adAttributionCredits } from '../db/schema.js'
@@ -123,6 +123,177 @@ export async function getAdPerformance(
   }
 }
 
+/**
+ * Average cost-per-click per entity (minor units), from synced daily stats. Used to
+ * estimate the ad spend a customer "consumed": their clicks × the campaign's avg CPC.
+ * Keyed by external_id at campaign and ad level (only entities with clicks > 0).
+ */
+async function loadAvgCpc(projectId: string): Promise<{ campaign: Map<string, number>; ad: Map<string, number> }> {
+  const rows = await db.execute(sql`
+    SELECT level, external_id,
+           COALESCE(SUM(spend),0)::bigint  AS spend,
+           COALESCE(SUM(clicks),0)::bigint AS clicks
+    FROM ad_daily_stats
+    WHERE project_id = ${projectId} AND level IN ('campaign','ad')
+    GROUP BY level, external_id
+  `)
+  const campaign = new Map<string, number>()
+  const ad = new Map<string, number>()
+  for (const r of rows.rows as Array<Record<string, unknown>>) {
+    const clicks = Number(r.clicks)
+    if (clicks <= 0) continue
+    const cpc = Number(r.spend) / clicks // minor units per click
+    ;(String(r.level) === 'ad' ? ad : campaign).set(String(r.external_id), cpc)
+  }
+  return { campaign, ad }
+}
+
+/** Cost (minor units) to attribute to one touchpoint: its campaign's avg CPC, else ad's. */
+function touchCost(
+  t: { campaignExternalId: string | null; adExternalId: string | null },
+  cpc: { campaign: Map<string, number>; ad: Map<string, number> },
+): number {
+  if (t.campaignExternalId && cpc.campaign.has(t.campaignExternalId)) return cpc.campaign.get(t.campaignExternalId)!
+  if (t.adExternalId && cpc.ad.has(t.adExternalId)) return cpc.ad.get(t.adExternalId)!
+  return 0
+}
+
+export type SpendOverviewDay = {
+  date: string
+  metaSpend: number
+  googleSpend: number
+  spend: number
+  revenue: number
+}
+
+export type SpendOverview = {
+  byDay: SpendOverviewDay[]
+  totals: {
+    spend: number
+    metaSpend: number
+    googleSpend: number
+    impressions: number
+    clicks: number
+    revenue: number
+    roas: number | null
+  }
+}
+
+/**
+ * Account-wide ad spend report over a window: daily spend split by platform (campaign
+ * level, to avoid double-counting the ad level) with attributed revenue overlaid, plus
+ * totals + blended ROAS. All money in major units for display.
+ */
+export async function getSpendOverview(projectId: string, opts: { since: string; until: string }): Promise<SpendOverview> {
+  const { since, until } = opts
+
+  const spend = await db.execute(sql`
+    SELECT s.stat_date::text                         AS date,
+           c.platform                                AS platform,
+           COALESCE(SUM(s.spend),0)::bigint          AS spend,
+           COALESCE(SUM(s.impressions),0)::bigint    AS impressions,
+           COALESCE(SUM(s.clicks),0)::bigint         AS clicks
+    FROM ad_daily_stats s
+    JOIN ad_connections c ON c.id = s.connection_id
+    WHERE s.project_id = ${projectId} AND s.level = 'campaign'
+      AND s.stat_date >= ${since}::date AND s.stat_date <= ${until}::date
+    GROUP BY s.stat_date, c.platform
+  `)
+
+  const revenue = await db.execute(sql`
+    SELECT o.created_at::date::text                       AS date,
+           COALESCE(SUM(c.credited_revenue),0)::bigint    AS revenue
+    FROM ad_attribution_credits c
+    JOIN orders o ON o.id = c.order_id
+    WHERE c.project_id = ${projectId} AND c.model = 'time_decay'
+      AND o.created_at >= ${since}::date
+      AND o.created_at <  (${until}::date + INTERVAL '1 day')
+    GROUP BY o.created_at::date
+  `)
+
+  const byDay = new Map<string, SpendOverviewDay>()
+  const day = (d: string): SpendOverviewDay => {
+    let x = byDay.get(d)
+    if (!x) { x = { date: d, metaSpend: 0, googleSpend: 0, spend: 0, revenue: 0 }; byDay.set(d, x) }
+    return x
+  }
+  let metaMinor = 0, googleMinor = 0, imprTot = 0, clicksTot = 0
+  for (const r of spend.rows as Array<Record<string, unknown>>) {
+    const d = day(String(r.date))
+    const minor = Number(r.spend)
+    if (String(r.platform) === 'google') { d.googleSpend += minor / 100; googleMinor += minor }
+    else { d.metaSpend += minor / 100; metaMinor += minor }
+    d.spend += minor / 100
+    imprTot += Number(r.impressions); clicksTot += Number(r.clicks)
+  }
+  let revMinor = 0
+  for (const r of revenue.rows as Array<Record<string, unknown>>) {
+    day(String(r.date)).revenue += Number(r.revenue) / 100
+    revMinor += Number(r.revenue)
+  }
+
+  const rows = [...byDay.values()]
+    .map(d => ({ ...d, metaSpend: round2(d.metaSpend), googleSpend: round2(d.googleSpend), spend: round2(d.spend), revenue: round2(d.revenue) }))
+    .sort((a, b) => a.date.localeCompare(b.date))
+
+  const spendMajor = (metaMinor + googleMinor) / 100
+  const revMajor = revMinor / 100
+  return {
+    byDay: rows,
+    totals: {
+      spend: round2(spendMajor),
+      metaSpend: round2(metaMinor / 100),
+      googleSpend: round2(googleMinor / 100),
+      impressions: imprTot,
+      clicks: clicksTot,
+      revenue: round2(revMajor),
+      roas: spendMajor > 0 ? Number((revMajor / spendMajor).toFixed(2)) : null,
+    },
+  }
+}
+
+function round2(n: number): number { return Number(n.toFixed(2)) }
+
+export type CustomerAdCost = { touches: number; estAdCost: number; platforms: string[] }
+
+/**
+ * Estimated lifetime ad spend "consumed" by each given customer: Σ over their
+ * touchpoints of the campaign's average CPC (major units). A best-effort estimate —
+ * it attributes each ad click the campaign's blended cost-per-click.
+ */
+export async function getCustomerAdCosts(projectId: string, customerIds: string[]): Promise<Record<string, CustomerAdCost>> {
+  const out: Record<string, CustomerAdCost> = {}
+  if (customerIds.length === 0) return out
+
+  const cpc = await loadAvgCpc(projectId)
+  const tps = await db
+    .select({
+      customerId: adTouchpoints.customerId,
+      platform: adTouchpoints.platform,
+      campaignExternalId: adTouchpoints.campaignExternalId,
+      adExternalId: adTouchpoints.adExternalId,
+    })
+    .from(adTouchpoints)
+    .where(and(eq(adTouchpoints.projectId, projectId), inArray(adTouchpoints.customerId, customerIds)))
+
+  const acc = new Map<string, { touches: number; costMinor: number; platforms: Set<string> }>()
+  for (const t of tps) {
+    if (!t.customerId) continue
+    let a = acc.get(t.customerId)
+    if (!a) { a = { touches: 0, costMinor: 0, platforms: new Set() }; acc.set(t.customerId, a) }
+    a.touches++
+    a.costMinor += touchCost(t, cpc)
+    a.platforms.add(t.platform)
+  }
+  for (const id of customerIds) {
+    const a = acc.get(id)
+    out[id] = a
+      ? { touches: a.touches, estAdCost: round2(a.costMinor / 100), platforms: [...a.platforms] }
+      : { touches: 0, estAdCost: 0, platforms: [] }
+  }
+  return out
+}
+
 export type JourneyTouch = {
   id: string
   occurredAt: string
@@ -145,6 +316,7 @@ export type CustomerJourney = {
     firstTouchAt: string | null
     lastTouchAt: string | null
     attributedRevenue: number // major units, time_decay
+    estAdCost: number         // major units, estimated via campaign avg CPC
   }
   touchpoints: JourneyTouch[]
 }
@@ -162,6 +334,7 @@ export async function getCustomerJourney(projectId: string, customerId: string):
       platform: adTouchpoints.platform,
       clickIdType: adTouchpoints.clickIdType,
       campaignExternalId: adTouchpoints.campaignExternalId,
+      adExternalId: adTouchpoints.adExternalId,
       utmSource: adTouchpoints.utmSource,
       utmMedium: adTouchpoints.utmMedium,
       utmCampaign: adTouchpoints.utmCampaign,
@@ -170,6 +343,9 @@ export async function getCustomerJourney(projectId: string, customerId: string):
     .from(adTouchpoints)
     .where(and(eq(adTouchpoints.projectId, projectId), eq(adTouchpoints.customerId, customerId)))
     .orderBy(asc(adTouchpoints.occurredAt))
+
+  const cpc = await loadAvgCpc(projectId)
+  const estAdCostMinor = tps.reduce((s, t) => s + touchCost(t, cpc), 0)
 
   // Credited revenue per touchpoint (time_decay), summed across the customer's orders.
   const credits = await db
@@ -212,6 +388,7 @@ export async function getCustomerJourney(projectId: string, customerId: string):
       firstTouchAt: touchpoints[0]?.occurredAt ?? null,
       lastTouchAt: touchpoints[touchpoints.length - 1]?.occurredAt ?? null,
       attributedRevenue: Number(attributedRevenue.toFixed(2)),
+      estAdCost: round2(estAdCostMinor / 100),
     },
     touchpoints,
   }

@@ -15,11 +15,23 @@ import {
   Chrome,
 } from 'lucide-react'
 import {
+  ComposedChart,
+  Bar,
+  Line,
+  XAxis,
+  YAxis,
+  CartesianGrid,
+  Tooltip,
+  Legend,
+  ResponsiveContainer,
+} from 'recharts'
+import {
   useAdPerformance,
   useAdConnections,
   useConnectMeta,
   useConnectGoogle,
   useSyncConnection,
+  useSpendOverview,
   type AdLevel,
   type AdPerfRow,
 } from '@/hooks/useAttribution'
@@ -53,6 +65,7 @@ export default function AttributionPage() {
   }, [dateRange])
 
   const perf = useAdPerformance({ since, until, level })
+  const overview = useSpendOverview({ since, until })
   const connections = useAdConnections()
 
   const currency = connections.data?.data?.find(c => c.currency)?.currency ?? 'USD'
@@ -107,6 +120,44 @@ export default function AttributionPage() {
           tone={totals?.roas != null ? (totals.roas >= 1 ? 'good' : 'bad') : undefined}
         />
         <Kpi label="Attributed orders" value={totals ? String(totals.orders) : '—'} icon={ShoppingCart} loading={perf.isLoading} />
+      </div>
+
+      {/* Spend overview chart */}
+      <div className="bg-white border border-border rounded-xl p-6 mb-6">
+        <div className="flex items-center justify-between mb-4 flex-wrap gap-2">
+          <h2 className="text-sm font-semibold text-heading">Spend over time</h2>
+          {overview.data?.data?.totals && (
+            <div className="flex items-center gap-4 text-xs text-text-secondary">
+              <span><span className="inline-block w-2.5 h-2.5 rounded-sm bg-[#4F46E5] mr-1 align-middle" />Meta {money(overview.data.data.totals.metaSpend)}</span>
+              <span><span className="inline-block w-2.5 h-2.5 rounded-sm bg-[#38BDF8] mr-1 align-middle" />Google {money(overview.data.data.totals.googleSpend)}</span>
+              <span><span className="inline-block w-2.5 h-0.5 bg-green-500 mr-1 align-middle" />Attr. revenue {money(overview.data.data.totals.revenue)}</span>
+            </div>
+          )}
+        </div>
+        {overview.isLoading ? (
+          <div className="h-72 flex items-center justify-center text-text-muted"><Loader2 className="w-5 h-5 animate-spin" /></div>
+        ) : (overview.data?.data?.byDay.length ?? 0) === 0 ? (
+          <div className="h-72 flex items-center justify-center text-sm text-text-secondary">No spend in this window yet.</div>
+        ) : (
+          <div className="h-72">
+            <ResponsiveContainer width="100%" height="100%">
+              <ComposedChart data={overview.data!.data!.byDay}>
+                <CartesianGrid strokeDasharray="3 3" stroke="#f0f0f0" vertical={false} />
+                <XAxis dataKey="date" tick={{ fontSize: 11 }} tickFormatter={(v) => { const d = new Date(v); return `${d.getMonth() + 1}/${d.getDate()}` }} />
+                <YAxis tick={{ fontSize: 11 }} tickFormatter={(v) => money(Number(v))} width={70} />
+                <Tooltip
+                  contentStyle={{ fontSize: 12, borderRadius: 8 }}
+                  formatter={(v) => money(Number(v))}
+                  labelFormatter={(v) => new Date(v as string).toLocaleDateString()}
+                />
+                <Legend wrapperStyle={{ fontSize: 12 }} />
+                <Bar dataKey="metaSpend" name="Meta" stackId="spend" fill="#4F46E5" radius={[0, 0, 0, 0]} />
+                <Bar dataKey="googleSpend" name="Google" stackId="spend" fill="#38BDF8" radius={[3, 3, 0, 0]} />
+                <Line type="monotone" dataKey="revenue" name="Attr. revenue" stroke="#22C55E" strokeWidth={2} dot={false} />
+              </ComposedChart>
+            </ResponsiveContainer>
+          </div>
+        )}
       </div>
 
       {/* Performance table */}
