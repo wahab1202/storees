@@ -8,7 +8,7 @@ import type { AuthenticatedRequest } from '../middleware/requireAuth.js'
 import { runOrderAttribution } from '../services/adAttributionService.js'
 import type { AttributionModel } from '../services/adAttributionEngine.js'
 import { connectMetaAdAccount, syncMetaConnection } from '../services/metaAdSyncService.js'
-import { getAdPerformance, type AdLevel } from '../services/adPerformanceService.js'
+import { getAdPerformance, getCustomerJourney, type AdLevel } from '../services/adPerformanceService.js'
 
 const router = Router()
 
@@ -68,6 +68,17 @@ router.get('/performance', requireProjectId, async (req: AuthenticatedRequest, r
   } catch (err) {
     console.error('[attribution/performance] error:', err)
     res.status(500).json({ success: false, error: 'Failed to load ad performance' })
+  }
+})
+
+// GET /api/attribution/customers/:customerId/journey — the customer's ad journey timeline.
+router.get('/customers/:customerId/journey', requireProjectId, async (req: AuthenticatedRequest, res) => {
+  try {
+    const data = await getCustomerJourney(req.projectId!, req.params.customerId as string)
+    res.json({ success: true, data })
+  } catch (err) {
+    console.error('[attribution/journey] error:', err)
+    res.status(500).json({ success: false, error: 'Failed to load customer ad journey' })
   }
 })
 

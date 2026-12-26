@@ -1,7 +1,7 @@
-import { and, eq } from 'drizzle-orm'
+import { and, eq, asc } from 'drizzle-orm'
 import { db } from '../db/connection.js'
 import { sql } from 'drizzle-orm'
-import { adEntities } from '../db/schema.js'
+import { adEntities, adTouchpoints, adAttributionCredits } from '../db/schema.js'
 
 /**
  * Ad performance rollup: CAC + ROAS per campaign/adset/ad over a date window, joining
@@ -120,5 +120,99 @@ export async function getAdPerformance(
       cac: t.conversions > 0 ? Number((t.spend / t.conversions).toFixed(2)) : null,
       roas: t.spend > 0 ? Number((t.revenue / t.spend).toFixed(2)) : null,
     },
+  }
+}
+
+export type JourneyTouch = {
+  id: string
+  occurredAt: string
+  platform: string
+  clickIdType: string | null
+  campaignExternalId: string | null
+  campaignName: string | null
+  utmSource: string | null
+  utmMedium: string | null
+  utmCampaign: string | null
+  landingUrl: string | null
+  creditedRevenue: number     // major units (attributed, time_decay, summed across this customer's orders)
+}
+
+export type CustomerJourney = {
+  summary: {
+    totalTouches: number
+    paidTouches: number
+    platforms: string[]
+    firstTouchAt: string | null
+    lastTouchAt: string | null
+    attributedRevenue: number // major units, time_decay
+  }
+  touchpoints: JourneyTouch[]
+}
+
+/**
+ * Reconstruct one customer's ad journey: every touchpoint stitched to them, in order,
+ * enriched with the synced campaign name and the revenue each touch earned under the
+ * default time-decay model (summed across all of the customer's attributed orders).
+ */
+export async function getCustomerJourney(projectId: string, customerId: string): Promise<CustomerJourney> {
+  const tps = await db
+    .select({
+      id: adTouchpoints.id,
+      occurredAt: adTouchpoints.occurredAt,
+      platform: adTouchpoints.platform,
+      clickIdType: adTouchpoints.clickIdType,
+      campaignExternalId: adTouchpoints.campaignExternalId,
+      utmSource: adTouchpoints.utmSource,
+      utmMedium: adTouchpoints.utmMedium,
+      utmCampaign: adTouchpoints.utmCampaign,
+      landingUrl: adTouchpoints.landingUrl,
+    })
+    .from(adTouchpoints)
+    .where(and(eq(adTouchpoints.projectId, projectId), eq(adTouchpoints.customerId, customerId)))
+    .orderBy(asc(adTouchpoints.occurredAt))
+
+  // Credited revenue per touchpoint (time_decay), summed across the customer's orders.
+  const credits = await db
+    .select({ touchpointId: adAttributionCredits.touchpointId, creditedRevenue: adAttributionCredits.creditedRevenue })
+    .from(adAttributionCredits)
+    .where(and(eq(adAttributionCredits.projectId, projectId), eq(adAttributionCredits.model, 'time_decay')))
+  const revByTp = new Map<string, number>()
+  for (const c of credits) revByTp.set(c.touchpointId, (revByTp.get(c.touchpointId) ?? 0) + Number(c.creditedRevenue))
+
+  // Campaign names (campaign level) for this project.
+  const names = await db
+    .select({ externalId: adEntities.externalId, name: adEntities.name })
+    .from(adEntities)
+    .where(and(eq(adEntities.projectId, projectId), eq(adEntities.level, 'campaign')))
+  const nameOf = new Map(names.map(n => [n.externalId, n.name]))
+
+  const touchpoints: JourneyTouch[] = tps.map(t => ({
+    id: t.id,
+    occurredAt: new Date(t.occurredAt).toISOString(),
+    platform: t.platform,
+    clickIdType: t.clickIdType,
+    campaignExternalId: t.campaignExternalId,
+    campaignName: t.campaignExternalId ? (nameOf.get(t.campaignExternalId) ?? null) : null,
+    utmSource: t.utmSource,
+    utmMedium: t.utmMedium,
+    utmCampaign: t.utmCampaign,
+    landingUrl: t.landingUrl,
+    creditedRevenue: (revByTp.get(t.id) ?? 0) / 100,
+  }))
+
+  const platforms = [...new Set(touchpoints.map(t => t.platform))]
+  const paidTouches = touchpoints.filter(t => t.platform === 'meta' || t.platform === 'google').length
+  const attributedRevenue = touchpoints.reduce((s, t) => s + t.creditedRevenue, 0)
+
+  return {
+    summary: {
+      totalTouches: touchpoints.length,
+      paidTouches,
+      platforms,
+      firstTouchAt: touchpoints[0]?.occurredAt ?? null,
+      lastTouchAt: touchpoints[touchpoints.length - 1]?.occurredAt ?? null,
+      attributedRevenue: Number(attributedRevenue.toFixed(2)),
+    },
+    touchpoints,
   }
 }

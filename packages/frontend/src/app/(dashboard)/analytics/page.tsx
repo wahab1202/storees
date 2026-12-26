@@ -11,6 +11,7 @@ import {
   Brain,
   FolderOpen,
   Plus,
+  Target,
 } from 'lucide-react'
 import Link from 'next/link'
 import { cn } from '@/lib/utils'
@@ -67,6 +68,14 @@ const sections = [
     icon: Brain,
     color: 'text-violet-600 bg-violet-50',
     badge: 'AI',
+  },
+  {
+    href: '/analytics/attribution',
+    label: 'Ad Attribution',
+    description: 'Multi-touch CAC & ROAS for Meta and Google — which campaigns drive revenue',
+    icon: Target,
+    color: 'text-sky-600 bg-sky-50',
+    badge: 'New',
   },
 ]
 

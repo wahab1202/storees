@@ -1,0 +1,104 @@
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { api } from '@/lib/api'
+import { withProject } from '@/lib/project'
+
+export type AdLevel = 'campaign' | 'adset' | 'ad'
+
+export type AdPerfRow = {
+  externalId: string
+  name: string | null
+  spend: number
+  impressions: number
+  clicks: number
+  revenue: number
+  conversions: number
+  orders: number
+  cac: number | null
+  roas: number | null
+}
+
+export type AdPerformance = {
+  rows: AdPerfRow[]
+  totals: Omit<AdPerfRow, 'externalId' | 'name'>
+}
+
+export type AdConnection = {
+  id: string
+  platform: string
+  externalAccountId: string
+  currency: string | null
+  status: string
+  lastSyncedAt: string | null
+}
+
+export type JourneyTouch = {
+  id: string
+  occurredAt: string
+  platform: string
+  clickIdType: string | null
+  campaignExternalId: string | null
+  campaignName: string | null
+  utmSource: string | null
+  utmMedium: string | null
+  utmCampaign: string | null
+  landingUrl: string | null
+  creditedRevenue: number
+}
+
+export type CustomerJourney = {
+  summary: {
+    totalTouches: number
+    paidTouches: number
+    platforms: string[]
+    firstTouchAt: string | null
+    lastTouchAt: string | null
+    attributedRevenue: number
+  }
+  touchpoints: JourneyTouch[]
+}
+
+export function useAdPerformance(params: { since: string; until: string; level: AdLevel }) {
+  return useQuery({
+    queryKey: ['ad-performance', params.since, params.until, params.level],
+    queryFn: () =>
+      api.get<AdPerformance>(
+        withProject('/api/attribution/performance', { since: params.since, until: params.until, level: params.level }),
+      ),
+  })
+}
+
+export function useAdConnections() {
+  return useQuery({
+    queryKey: ['ad-connections'],
+    queryFn: () => api.get<AdConnection[]>(withProject('/api/attribution/connections')),
+  })
+}
+
+export function useConnectMeta() {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: (data: { externalAccountId: string; accessToken: string }) =>
+      api.post<unknown>(withProject('/api/attribution/connections/meta'), data),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ['ad-connections'] }),
+  })
+}
+
+export function useSyncConnection() {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: (connectionId: string) =>
+      api.post<unknown>(withProject(`/api/attribution/connections/${connectionId}/sync`), {}),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ['ad-connections'] })
+      qc.invalidateQueries({ queryKey: ['ad-performance'] })
+    },
+  })
+}
+
+export function useCustomerJourney(customerId: string | undefined) {
+  return useQuery({
+    queryKey: ['ad-journey', customerId],
+    enabled: !!customerId,
+    queryFn: () => api.get<CustomerJourney>(withProject(`/api/attribution/customers/${customerId}/journey`)),
+  })
+}
