@@ -83,6 +83,15 @@ export function useConnectMeta() {
   })
 }
 
+export function useConnectGoogle() {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: (data: { externalAccountId: string; refreshToken: string; loginCustomerId?: string }) =>
+      api.post<unknown>(withProject('/api/attribution/connections/google'), data),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ['ad-connections'] }),
+  })
+}
+
 export function useSyncConnection() {
   const qc = useQueryClient()
   return useMutation({

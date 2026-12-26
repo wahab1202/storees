@@ -7,16 +7,18 @@ import {
   Target,
   TrendingUp,
   Loader2,
-  Plus,
   RefreshCw,
   Link2,
   CircleDollarSign,
   ShoppingCart,
+  Facebook,
+  Chrome,
 } from 'lucide-react'
 import {
   useAdPerformance,
   useAdConnections,
   useConnectMeta,
+  useConnectGoogle,
   useSyncConnection,
   type AdLevel,
   type AdPerfRow,
@@ -219,29 +221,54 @@ function Kpi({ label, value, icon: Icon, loading, tone }: {
   )
 }
 
+type ConnectForm = 'meta' | 'google'
+
 function ConnectionsPanel() {
   const connections = useAdConnections()
   const connectMeta = useConnectMeta()
+  const connectGoogle = useConnectGoogle()
   const syncConn = useSyncConnection()
-  const [showForm, setShowForm] = useState(false)
-  const [accountId, setAccountId] = useState('')
-  const [token, setToken] = useState('')
+  const [form, setForm] = useState<ConnectForm | null>(null)
+  // Meta fields
+  const [metaAccountId, setMetaAccountId] = useState('')
+  const [metaToken, setMetaToken] = useState('')
+  // Google fields
+  const [gCustomerId, setGCustomerId] = useState('')
+  const [gRefresh, setGRefresh] = useState('')
+  const [gLoginId, setGLoginId] = useState('')
 
   const list = connections.data?.data ?? []
+  const pending = connectMeta.isPending || connectGoogle.isPending
 
-  const connect = async () => {
-    if (!accountId.trim() || !token.trim()) {
-      toast.error('Ad account ID and access token are required')
-      return
-    }
+  const reset = () => {
+    setForm(null)
+    setMetaAccountId(''); setMetaToken('')
+    setGCustomerId(''); setGRefresh(''); setGLoginId('')
+  }
+
+  const open = (which: ConnectForm) => setForm(f => (f === which ? null : which))
+
+  const connectMetaNow = async () => {
+    if (!metaAccountId.trim() || !metaToken.trim()) { toast.error('Ad account ID and access token are required'); return }
     try {
-      const res = await connectMeta.mutateAsync({ externalAccountId: accountId.trim(), accessToken: token.trim() })
-      if (res.success) {
-        toast.success('Meta ad account connected')
-        setShowForm(false); setAccountId(''); setToken('')
-      } else {
-        toast.error((res as { error?: string }).error ?? 'Failed to connect')
-      }
+      const res = await connectMeta.mutateAsync({ externalAccountId: metaAccountId.trim(), accessToken: metaToken.trim() })
+      if (res.success) { toast.success('Meta ad account connected'); reset() }
+      else toast.error((res as { error?: string }).error ?? 'Failed to connect')
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : 'Failed to connect')
+    }
+  }
+
+  const connectGoogleNow = async () => {
+    if (!gCustomerId.trim() || !gRefresh.trim()) { toast.error('Customer ID and refresh token are required'); return }
+    try {
+      const res = await connectGoogle.mutateAsync({
+        externalAccountId: gCustomerId.trim(),
+        refreshToken: gRefresh.trim(),
+        loginCustomerId: gLoginId.trim() || undefined,
+      })
+      if (res.success) { toast.success('Google Ads account connected'); reset() }
+      else toast.error((res as { error?: string }).error ?? 'Failed to connect')
     } catch (e) {
       toast.error(e instanceof Error ? e.message : 'Failed to connect')
     }
@@ -259,27 +286,41 @@ function ConnectionsPanel() {
 
   return (
     <div className="bg-white border border-border rounded-xl overflow-hidden">
-      <div className="px-6 py-4 border-b border-border flex items-center justify-between">
+      <div className="px-6 py-4 border-b border-border flex items-center justify-between gap-3 flex-wrap">
         <div>
           <h2 className="text-sm font-semibold text-heading">Ad accounts</h2>
-          <p className="text-xs text-text-secondary mt-0.5">Connect Meta to pull campaigns &amp; daily spend.</p>
+          <p className="text-xs text-text-secondary mt-0.5">Connect Meta or Google Ads to pull campaigns &amp; daily spend.</p>
         </div>
-        <button
-          onClick={() => setShowForm(v => !v)}
-          className="px-3 py-1.5 rounded-lg text-sm font-medium border border-border text-text-primary hover:bg-surface flex items-center gap-1.5"
-        >
-          <Plus className="w-4 h-4" /> Connect Meta
-        </button>
+        <div className="flex items-center gap-2">
+          <button
+            onClick={() => open('meta')}
+            className={cn(
+              'px-3 py-1.5 rounded-lg text-sm font-medium border flex items-center gap-1.5',
+              form === 'meta' ? 'border-accent text-accent bg-accent/5' : 'border-border text-text-primary hover:bg-surface',
+            )}
+          >
+            <Facebook className="w-4 h-4" /> Connect Meta
+          </button>
+          <button
+            onClick={() => open('google')}
+            className={cn(
+              'px-3 py-1.5 rounded-lg text-sm font-medium border flex items-center gap-1.5',
+              form === 'google' ? 'border-accent text-accent bg-accent/5' : 'border-border text-text-primary hover:bg-surface',
+            )}
+          >
+            <Chrome className="w-4 h-4" /> Connect Google
+          </button>
+        </div>
       </div>
 
-      {showForm && (
+      {form === 'meta' && (
         <div className="px-6 py-4 border-b border-border bg-surface/50 space-y-3">
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
               <label className="block text-xs font-medium text-text-secondary mb-1.5">Ad account ID</label>
               <input
-                value={accountId}
-                onChange={(e) => setAccountId(e.target.value)}
+                value={metaAccountId}
+                onChange={(e) => setMetaAccountId(e.target.value)}
                 placeholder="act_1234567890"
                 className="w-full px-3 py-2 border border-border rounded-lg text-sm text-text-primary"
               />
@@ -287,8 +328,8 @@ function ConnectionsPanel() {
             <div>
               <label className="block text-xs font-medium text-text-secondary mb-1.5">System-user access token</label>
               <input
-                value={token}
-                onChange={(e) => setToken(e.target.value)}
+                value={metaToken}
+                onChange={(e) => setMetaToken(e.target.value)}
                 type="password"
                 placeholder="EAAB..."
                 className="w-full px-3 py-2 border border-border rounded-lg text-sm text-text-primary"
@@ -296,10 +337,10 @@ function ConnectionsPanel() {
             </div>
           </div>
           <div className="flex justify-end gap-2">
-            <button onClick={() => setShowForm(false)} className="px-3 py-1.5 rounded-lg text-sm text-text-secondary hover:bg-surface">Cancel</button>
+            <button onClick={reset} className="px-3 py-1.5 rounded-lg text-sm text-text-secondary hover:bg-surface">Cancel</button>
             <button
-              onClick={connect}
-              disabled={connectMeta.isPending}
+              onClick={connectMetaNow}
+              disabled={pending}
               className="px-4 py-1.5 rounded-lg text-sm font-medium bg-accent text-white hover:bg-accent-hover flex items-center gap-1.5 disabled:opacity-50"
             >
               {connectMeta.isPending ? <Loader2 className="w-4 h-4 animate-spin" /> : <Link2 className="w-4 h-4" />}
@@ -308,6 +349,56 @@ function ConnectionsPanel() {
           </div>
           <p className="text-[11px] text-text-muted">
             The token is verified against the Graph API and stored encrypted. The account&apos;s token is never exposed again.
+          </p>
+        </div>
+      )}
+
+      {form === 'google' && (
+        <div className="px-6 py-4 border-b border-border bg-surface/50 space-y-3">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div>
+              <label className="block text-xs font-medium text-text-secondary mb-1.5">Customer ID</label>
+              <input
+                value={gCustomerId}
+                onChange={(e) => setGCustomerId(e.target.value)}
+                placeholder="123-456-7890"
+                className="w-full px-3 py-2 border border-border rounded-lg text-sm text-text-primary"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-text-secondary mb-1.5">OAuth refresh token</label>
+              <input
+                value={gRefresh}
+                onChange={(e) => setGRefresh(e.target.value)}
+                type="password"
+                placeholder="1//0g..."
+                className="w-full px-3 py-2 border border-border rounded-lg text-sm text-text-primary"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-text-secondary mb-1.5">Login customer ID <span className="text-text-muted font-normal">(MCC, optional)</span></label>
+              <input
+                value={gLoginId}
+                onChange={(e) => setGLoginId(e.target.value)}
+                placeholder="098-765-4321"
+                className="w-full px-3 py-2 border border-border rounded-lg text-sm text-text-primary"
+              />
+            </div>
+          </div>
+          <div className="flex justify-end gap-2">
+            <button onClick={reset} className="px-3 py-1.5 rounded-lg text-sm text-text-secondary hover:bg-surface">Cancel</button>
+            <button
+              onClick={connectGoogleNow}
+              disabled={pending}
+              className="px-4 py-1.5 rounded-lg text-sm font-medium bg-accent text-white hover:bg-accent-hover flex items-center gap-1.5 disabled:opacity-50"
+            >
+              {connectGoogle.isPending ? <Loader2 className="w-4 h-4 animate-spin" /> : <Link2 className="w-4 h-4" />}
+              Connect
+            </button>
+          </div>
+          <p className="text-[11px] text-text-muted">
+            Needs the server-side Google Ads OAuth client &amp; developer token. The refresh token is verified via the
+            API and stored encrypted.
           </p>
         </div>
       )}
