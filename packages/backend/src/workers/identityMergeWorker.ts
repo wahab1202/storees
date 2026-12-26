@@ -5,6 +5,7 @@ import { db } from '../db/connection.js'
 import { events, anonymousSessions, flows } from '../db/schema.js'
 import { eventsQueue } from '../services/queue.js'
 import { deviceStitchEnabled } from '../config/features.js'
+import { runOrderAttribution } from '../services/adAttributionService.js'
 
 /**
  * Phase F3 — back-attribute previously anonymous events when a session resolves
@@ -84,6 +85,23 @@ export function startIdentityMergeWorker(): Worker {
           AND ${matchPredicate}
           AND customer_id IS NULL
       `).catch(err => console.error('[identity-merge] touchpoint backfill failed:', err))
+
+      // 1c. Now the touchpoints are linked, (re)run ad attribution for the customer's
+      //     recent orders so CAC/ROAS reflect the ad journey. Idempotent (credits
+      //     upsert on order+touchpoint+model), bounded to the 30-day lookback window.
+      try {
+        const recentOrders = await db.execute(sql`
+          SELECT id FROM orders
+          WHERE project_id = ${projectId} AND customer_id = ${customerId}
+            AND created_at >= NOW() - INTERVAL '30 days'
+        `)
+        for (const o of recentOrders.rows as Array<{ id: string }>) {
+          await runOrderAttribution(projectId, o.id).catch(err =>
+            console.error('[identity-merge] order attribution failed:', err))
+        }
+      } catch (err) {
+        console.error('[identity-merge] attribution step failed:', err)
+      }
 
       const attributed = updated.rows as Array<{
         id: string
