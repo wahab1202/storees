@@ -8,6 +8,7 @@ import type { AuthenticatedRequest } from '../middleware/requireAuth.js'
 import { runOrderAttribution } from '../services/adAttributionService.js'
 import type { AttributionModel } from '../services/adAttributionEngine.js'
 import { connectMetaAdAccount, syncMetaConnection } from '../services/metaAdSyncService.js'
+import { connectGoogleAdsAccount, syncGoogleConnection } from '../services/googleAdsSyncService.js'
 import { getAdPerformance, getCustomerJourney, type AdLevel } from '../services/adPerformanceService.js'
 
 const router = Router()
@@ -27,10 +28,37 @@ router.post('/connections/meta', requireRole('admin'), requireProjectId, async (
   }
 })
 
+// POST /api/attribution/connections/google — connect a Google Ads account (admin).
+router.post('/connections/google', requireRole('admin'), requireProjectId, async (req: AuthenticatedRequest, res) => {
+  try {
+    const { externalAccountId, refreshToken, loginCustomerId } = (req.body ?? {}) as { externalAccountId?: string; refreshToken?: string; loginCustomerId?: string }
+    const result = await connectGoogleAdsAccount(req.projectId!, {
+      externalAccountId: String(externalAccountId ?? ''),
+      refreshToken: String(refreshToken ?? ''),
+      loginCustomerId: loginCustomerId ? String(loginCustomerId) : undefined,
+    })
+    if (!result.ok) return res.status(400).json({ success: false, error: result.error })
+    res.json({ success: true, data: result })
+  } catch (err) {
+    console.error('[attribution/connect-google] error:', err)
+    res.status(500).json({ success: false, error: 'Failed to connect Google Ads account' })
+  }
+})
+
 // POST /api/attribution/connections/:id/sync — pull entities + daily stats (admin).
+// Dispatches to the right platform syncer based on the connection.
 router.post('/connections/:id/sync', requireRole('admin'), requireProjectId, async (req: AuthenticatedRequest, res) => {
   try {
-    const result = await syncMetaConnection(req.projectId!, req.params.id as string, { days: Number((req.body ?? {}).days) || undefined })
+    const days = Number((req.body ?? {}).days) || undefined
+    const [conn] = await db.select({ platform: adConnections.platform })
+      .from(adConnections)
+      .where(and(eq(adConnections.id, req.params.id as string), eq(adConnections.projectId, req.projectId!)))
+      .limit(1)
+    if (!conn) return res.status(404).json({ success: false, error: 'connection_not_found' })
+
+    const result = conn.platform === 'google'
+      ? await syncGoogleConnection(req.projectId!, req.params.id as string, { days })
+      : await syncMetaConnection(req.projectId!, req.params.id as string, { days })
     if (!result.ok) return res.status(404).json({ success: false, error: result.reason ?? 'Sync failed' })
     res.json({ success: true, data: result })
   } catch (err) {
