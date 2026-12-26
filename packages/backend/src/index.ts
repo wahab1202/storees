@@ -18,6 +18,7 @@ import templateRoutes from './routes/templates.js'
 import emailSenderRoutes from './routes/emailSenders.js'
 import subscriptionCategoryRoutes from './routes/subscriptionCategories.js'
 import v1EventRoutes from './routes/v1Events.js'
+import adLandingRoutes from './routes/adLanding.js'
 import v1ImportRoutes from './routes/v1Import.js'
 import v1OptInRoutes from './routes/v1OptIn.js'
 import v1RecognizeRoutes from './routes/v1Recognize.js'
@@ -155,6 +156,7 @@ app.use('/api/webhooks/resend', resendWebhookRoutes)
 app.use('/api/webhooks/channel', channelWebhookRoutes)
 
 // v1 API — generic event ingestion (API key auth, not admin auth)
+app.use('/api/track', adLandingRoutes)
 app.use('/api/v1', v1EventRoutes)
 app.use('/api/v1', v1ImportRoutes)
 app.use('/api/v1', v1OptInRoutes)
