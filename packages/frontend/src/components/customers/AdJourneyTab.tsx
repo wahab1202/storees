@@ -59,13 +59,14 @@ export function AdJourneyTab({ customerId }: { customerId: string }) {
     <div className="space-y-6">
       {/* Summary */}
       {summary && (
-        <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+        <div className="grid grid-cols-2 lg:grid-cols-5 gap-4">
           <SummaryTile label="Ad touchpoints" value={String(summary.totalTouches)} />
           <SummaryTile label="Paid clicks" value={String(summary.paidTouches)} />
           <SummaryTile
             label="Platforms"
             value={summary.platforms.length ? summary.platforms.map(p => meta(p).label).join(', ') : '—'}
           />
+          <SummaryTile label="Est. ad cost" value={summary.estAdCost.toLocaleString()} prefix />
           <SummaryTile label="Attributed revenue" value={summary.attributedRevenue.toLocaleString()} prefix />
         </div>
       )}

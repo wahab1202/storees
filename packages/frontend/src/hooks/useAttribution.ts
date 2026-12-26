@@ -53,6 +53,7 @@ export type CustomerJourney = {
     firstTouchAt: string | null
     lastTouchAt: string | null
     attributedRevenue: number
+    estAdCost: number
   }
   touchpoints: JourneyTouch[]
 }
@@ -101,6 +102,47 @@ export function useSyncConnection() {
       qc.invalidateQueries({ queryKey: ['ad-connections'] })
       qc.invalidateQueries({ queryKey: ['ad-performance'] })
     },
+  })
+}
+
+export type SpendOverviewDay = {
+  date: string
+  metaSpend: number
+  googleSpend: number
+  spend: number
+  revenue: number
+}
+
+export type SpendOverview = {
+  byDay: SpendOverviewDay[]
+  totals: {
+    spend: number
+    metaSpend: number
+    googleSpend: number
+    impressions: number
+    clicks: number
+    revenue: number
+    roas: number | null
+  }
+}
+
+export function useSpendOverview(params: { since: string; until: string }) {
+  return useQuery({
+    queryKey: ['ad-spend-overview', params.since, params.until],
+    queryFn: () =>
+      api.get<SpendOverview>(withProject('/api/attribution/overview', { since: params.since, until: params.until })),
+  })
+}
+
+export type CustomerAdCost = { touches: number; estAdCost: number; platforms: string[] }
+
+/** Batch estimated ad cost for a page of customers. Keyed on the id set. */
+export function useCustomerAdCosts(customerIds: string[]) {
+  const key = [...customerIds].sort().join(',')
+  return useQuery({
+    queryKey: ['ad-customer-costs', key],
+    enabled: customerIds.length > 0,
+    queryFn: () => api.post<Record<string, CustomerAdCost>>(withProject('/api/attribution/customer-costs'), { customerIds }),
   })
 }
 

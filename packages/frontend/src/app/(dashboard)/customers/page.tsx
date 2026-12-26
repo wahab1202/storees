@@ -3,6 +3,7 @@
 import { useState, useEffect, Suspense } from 'react'
 import { useSearchParams } from 'next/navigation'
 import { useCustomers } from '@/hooks/useCustomers'
+import { useCustomerAdCosts } from '@/hooks/useAttribution'
 import { useSegments } from '@/hooks/useSegments'
 import { useDashboardStats } from '@/hooks/useDashboard'
 import { PageHeader } from '@/components/layout/PageHeader'
@@ -72,6 +73,7 @@ function CustomersContent() {
   }
 
   const { data, isLoading, isError } = useCustomers(params)
+  const adCosts = useCustomerAdCosts((data?.data ?? []).map(c => c.id))
 
   function handleSearch(e: React.FormEvent) {
     e.preventDefault()
@@ -267,6 +269,7 @@ function CustomersContent() {
             sortOrder={params.sortOrder}
             onSort={handleSort}
             domain={domain}
+            adCostById={adCosts.data?.data}
           />
           <Pagination
             page={data.pagination.page}

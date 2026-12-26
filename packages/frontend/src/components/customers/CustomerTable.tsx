@@ -17,6 +17,7 @@ type Props = {
   sortOrder?: CustomerListParams['sortOrder']
   onSort: (field: CustomerListParams['sortBy']) => void
   domain?: string
+  adCostById?: Record<string, { estAdCost: number; touches: number }>
 }
 
 type SortableColumn = {
@@ -124,7 +125,7 @@ function formatDate(date: Date | string | null | undefined): string {
   })
 }
 
-export function CustomerTable({ customers, sortBy, sortOrder, onSort, domain }: Props) {
+export function CustomerTable({ customers, sortBy, sortOrder, onSort, domain, adCostById }: Props) {
   const router = useRouter()
   const cfg = getDomainColumns(domain)
 
@@ -149,6 +150,7 @@ export function CustomerTable({ customers, sortBy, sortOrder, onSort, domain }: 
               </th>
             ))}
             <th className="px-4 py-3 font-medium text-text-secondary text-left">Segments</th>
+            <th className="px-4 py-3 font-medium text-text-secondary text-right" title="Estimated ad spend consumed (lifetime clicks × campaign avg CPC)">Ad cost</th>
             <th className="px-4 py-3 font-medium text-text-secondary text-right">{cfg.activityLabel}</th>
           </tr>
         </thead>
@@ -214,6 +216,20 @@ export function CustomerTable({ customers, sortBy, sortOrder, onSort, domain }: 
                       <span className="text-xs text-text-muted">—</span>
                     )}
                   </div>
+                </td>
+
+                {/* Est. ad cost consumed (from ad attribution) */}
+                <td className="px-4 py-3 text-right">
+                  {(() => {
+                    const c = adCostById?.[customer.id]
+                    if (!c || c.touches === 0) return <span className="text-text-muted">—</span>
+                    return (
+                      <span className="inline-flex flex-col items-end leading-tight">
+                        <span className="font-medium text-text-primary">{formatCurrency(c.estAdCost)}</span>
+                        <span className="text-[11px] text-text-muted">{c.touches} {c.touches === 1 ? 'click' : 'clicks'}</span>
+                      </span>
+                    )
+                  })()}
                 </td>
 
                 {/* Activity count (domain-aware) */}
