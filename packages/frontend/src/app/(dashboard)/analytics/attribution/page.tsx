@@ -32,9 +32,12 @@ import {
   useConnectGoogle,
   useSyncConnection,
   useSpendOverview,
+  useSegmentLeaders,
+  useSegmentAdPerformance,
   type AdLevel,
   type AdPerfRow,
 } from '@/hooks/useAttribution'
+import { useSegments } from '@/hooks/useSegments'
 
 const DATE_RANGES = [
   { value: '7', label: 'Last 7 days' },
@@ -240,7 +243,128 @@ export default function AttributionPage() {
         )}
       </div>
 
+      <SegmentSection level={level} money={money} />
+
       <ConnectionsPanel />
+    </div>
+  )
+}
+
+function SegmentSection({ level, money }: { level: AdLevel; money: (v: number) => string }) {
+  const segments = useSegments()
+  const leaders = useSegmentLeaders(level)
+  const segList = segments.data?.data ?? []
+  const nameOf = useMemo(() => new Map(segList.map(s => [s.id, s.name])), [segList])
+
+  const [segmentId, setSegmentId] = useState<string>('')
+  // Default to the highest-revenue segment once leaders load.
+  const defaultSeg = leaders.data?.data?.[0]?.segmentId
+  const activeSeg = segmentId || defaultSeg || ''
+  const perf = useSegmentAdPerformance(activeSeg || undefined, level)
+  const rows = perf.data?.data?.rows ?? []
+  const totals = perf.data?.data?.totals
+  const leaderRows = leaders.data?.data ?? []
+
+  return (
+    <div className="bg-white border border-border rounded-xl overflow-hidden mb-6">
+      <div className="px-6 py-4 border-b border-border">
+        <h2 className="text-sm font-semibold text-heading">Which ads perform for which segment</h2>
+        <p className="text-xs text-text-secondary mt-0.5">Attributed revenue by {level} within a segment, with segment-attributable ROAS (members&apos; clicks × avg CPC).</p>
+      </div>
+
+      {/* Leaderboard: top ad per segment */}
+      {leaders.isLoading ? (
+        <div className="p-8 flex items-center justify-center text-text-muted"><Loader2 className="w-5 h-5 animate-spin" /></div>
+      ) : leaderRows.length === 0 ? (
+        <div className="p-8 text-center text-sm text-text-secondary">
+          No segment has attributed ad revenue yet. Once ad-sourced customers in a segment place orders, their top campaigns show here.
+        </div>
+      ) : (
+        <div className="overflow-x-auto border-b border-border">
+          <table className="w-full text-sm">
+            <thead>
+              <tr className="text-left text-xs text-text-secondary border-b border-border">
+                <th className="px-6 py-3 font-medium">Segment</th>
+                <th className="px-4 py-3 font-medium">Best-performing {level}</th>
+                <th className="px-4 py-3 font-medium text-right">Its revenue</th>
+                <th className="px-6 py-3 font-medium text-right">Share of segment</th>
+              </tr>
+            </thead>
+            <tbody>
+              {leaderRows.map(l => (
+                <tr
+                  key={l.segmentId}
+                  onClick={() => setSegmentId(l.segmentId)}
+                  className={cn('border-b border-border last:border-0 cursor-pointer hover:bg-surface', activeSeg === l.segmentId && 'bg-accent/5')}
+                >
+                  <td className="px-6 py-3 font-medium text-heading">{nameOf.get(l.segmentId) ?? l.segmentId.slice(0, 8)}</td>
+                  <td className="px-4 py-3 text-text-primary">{l.topName ?? l.topExternalId ?? '—'}</td>
+                  <td className="px-4 py-3 text-right tabular-nums text-text-primary">{money(l.revenue)}</td>
+                  <td className="px-6 py-3 text-right tabular-nums text-text-secondary">
+                    {l.segmentRevenue > 0 ? `${Math.round((l.revenue / l.segmentRevenue) * 100)}%` : '—'}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+
+      {/* Drill-down: full breakdown for the selected segment */}
+      {leaderRows.length > 0 && (
+        <div className="px-6 py-4">
+          <div className="flex items-center gap-3 mb-3 flex-wrap">
+            <span className="text-xs font-medium text-text-secondary">Breakdown for</span>
+            <select
+              value={activeSeg}
+              onChange={(e) => setSegmentId(e.target.value)}
+              className="px-3 py-1.5 border border-border rounded-lg text-sm text-text-primary bg-white"
+            >
+              {segList.map(s => <option key={s.id} value={s.id}>{s.name}</option>)}
+            </select>
+            {totals && (
+              <span className="text-xs text-text-muted">
+                {money(totals.revenue)} revenue · {money(totals.estCost)} est. cost · ROAS {totals.roas != null ? `${totals.roas}x` : '—'}
+              </span>
+            )}
+          </div>
+
+          {perf.isLoading ? (
+            <div className="py-8 flex items-center justify-center text-text-muted"><Loader2 className="w-5 h-5 animate-spin" /></div>
+          ) : rows.length === 0 ? (
+            <p className="py-6 text-sm text-text-secondary text-center">No attributed ad revenue for this segment.</p>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-sm">
+                <thead>
+                  <tr className="text-left text-xs text-text-secondary border-b border-border">
+                    <th className="py-2 pr-4 font-medium">Name</th>
+                    <th className="px-4 py-2 font-medium text-right">Attr. revenue</th>
+                    <th className="px-4 py-2 font-medium text-right">Orders</th>
+                    <th className="px-4 py-2 font-medium text-right">Est. cost</th>
+                    <th className="px-4 py-2 font-medium text-right">ROAS</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {rows.map(r => (
+                    <tr key={r.externalId} className="border-b border-border last:border-0">
+                      <td className="py-2 pr-4 font-medium text-heading">{r.name ?? r.externalId}</td>
+                      <td className="px-4 py-2 text-right tabular-nums text-text-primary">{money(r.revenue)}</td>
+                      <td className="px-4 py-2 text-right tabular-nums text-text-secondary">{r.orders}</td>
+                      <td className="px-4 py-2 text-right tabular-nums text-text-primary">{money(r.estCost)}</td>
+                      <td className="px-4 py-2 text-right">
+                        {r.roas != null ? (
+                          <span className={cn('inline-block px-2 py-0.5 rounded-md text-xs font-semibold tabular-nums', r.roas >= 1 ? 'bg-green-50 text-green-700' : 'bg-red-50 text-red-600')}>{r.roas}x</span>
+                        ) : <span className="text-text-muted">—</span>}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      )}
     </div>
   )
 }

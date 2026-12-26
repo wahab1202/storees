@@ -36,6 +36,13 @@ const CREDIT_COL: Record<AdLevel, string> = {
   ad: 'ad_external_id',
 }
 
+// Same columns on ad_touchpoints (for the segment cost join).
+const TOUCH_COL: Record<AdLevel, string> = {
+  campaign: 'campaign_external_id',
+  adset: 'adset_external_id',
+  ad: 'ad_external_id',
+}
+
 export async function getAdPerformance(
   projectId: string,
   opts: { since: string; until: string; level?: AdLevel; model?: string },
@@ -292,6 +299,174 @@ export async function getCustomerAdCosts(projectId: string, customerIds: string[
       : { touches: 0, estAdCost: 0, platforms: [] }
   }
   return out
+}
+
+export type SegmentAdRow = {
+  externalId: string
+  name: string | null
+  revenue: number       // major, attributed (time_decay) for this segment's customers
+  conversions: number   // Σ weight
+  orders: number
+  estCost: number       // major, segment customers' clicks on this entity × avg CPC
+  cac: number | null
+  roas: number | null
+}
+
+export type SegmentAdPerformance = {
+  segmentId: string
+  level: AdLevel
+  rows: SegmentAdRow[]
+  totals: { revenue: number; conversions: number; orders: number; estCost: number; cac: number | null; roas: number | null }
+}
+
+/**
+ * Which ads drive revenue for ONE segment. Attributed revenue/conversions come from the
+ * segment members' orders; est cost is segment-attributable (their clicks × campaign avg
+ * CPC), so ROAS/CAC are meaningful at the segment level (unlike raw account spend, which
+ * can't be split by segment).
+ */
+export async function getSegmentAdPerformance(
+  projectId: string,
+  segmentId: string,
+  opts: { level?: AdLevel } = {},
+): Promise<SegmentAdPerformance> {
+  const level = opts.level ?? 'campaign'
+  const col = CREDIT_COL[level]
+  const tcol = TOUCH_COL[level]
+
+  const credits = await db.execute(sql`
+    SELECT c.${sql.raw(col)}                           AS external_id,
+           COALESCE(SUM(c.credited_revenue),0)::bigint AS revenue,
+           COALESCE(SUM(c.weight),0)::float            AS conversions,
+           COUNT(DISTINCT c.order_id)::int             AS orders
+    FROM ad_attribution_credits c
+    JOIN orders o ON o.id = c.order_id
+    JOIN customer_segments cs ON cs.customer_id = o.customer_id AND cs.segment_id = ${segmentId}
+    WHERE c.project_id = ${projectId} AND c.model = 'time_decay' AND c.${sql.raw(col)} IS NOT NULL
+    GROUP BY c.${sql.raw(col)}
+  `)
+
+  // Clicks per entity by this segment's members (for est cost).
+  const clicks = await db.execute(sql`
+    SELECT t.${sql.raw(tcol)}       AS external_id,
+           COUNT(*)::int            AS clicks
+    FROM ad_touchpoints t
+    JOIN customer_segments cs ON cs.customer_id = t.customer_id AND cs.segment_id = ${segmentId}
+    WHERE t.project_id = ${projectId} AND t.${sql.raw(tcol)} IS NOT NULL
+    GROUP BY t.${sql.raw(tcol)}
+  `)
+
+  const cpc = await loadAvgCpc(projectId)
+  const cpcMap = level === 'ad' ? cpc.ad : cpc.campaign
+
+  const names = await db
+    .select({ externalId: adEntities.externalId, name: adEntities.name })
+    .from(adEntities)
+    .where(and(eq(adEntities.projectId, projectId), eq(adEntities.level, level)))
+  const nameOf = new Map(names.map(n => [n.externalId, n.name]))
+
+  type Agg = { revenue: number; conversions: number; orders: number; costMinor: number }
+  const byId = new Map<string, Agg>()
+  const get = (id: string): Agg => {
+    let a = byId.get(id)
+    if (!a) { a = { revenue: 0, conversions: 0, orders: 0, costMinor: 0 }; byId.set(id, a) }
+    return a
+  }
+  for (const r of credits.rows as Array<Record<string, unknown>>) {
+    const a = get(String(r.external_id))
+    a.revenue = Number(r.revenue); a.conversions = Number(r.conversions); a.orders = Number(r.orders)
+  }
+  for (const r of clicks.rows as Array<Record<string, unknown>>) {
+    const id = String(r.external_id)
+    get(id).costMinor = Number(r.clicks) * (cpcMap.get(id) ?? 0)
+  }
+
+  const rows: SegmentAdRow[] = [...byId.entries()].map(([externalId, a]) => {
+    const revenue = a.revenue / 100
+    const estCost = a.costMinor / 100
+    return {
+      externalId,
+      name: nameOf.get(externalId) ?? null,
+      revenue: round2(revenue),
+      conversions: Number(a.conversions.toFixed(4)),
+      orders: a.orders,
+      estCost: round2(estCost),
+      cac: a.conversions > 0 ? round2(estCost / a.conversions) : null,
+      roas: estCost > 0 ? round2(revenue / estCost) : null,
+    }
+  }).sort((x, y) => y.revenue - x.revenue)
+
+  const t = rows.reduce((acc, r) => ({
+    revenue: acc.revenue + r.revenue, conversions: acc.conversions + r.conversions,
+    orders: acc.orders + r.orders, estCost: acc.estCost + r.estCost,
+  }), { revenue: 0, conversions: 0, orders: 0, estCost: 0 })
+
+  return {
+    segmentId, level, rows,
+    totals: {
+      revenue: round2(t.revenue), conversions: Number(t.conversions.toFixed(4)), orders: t.orders, estCost: round2(t.estCost),
+      cac: t.conversions > 0 ? round2(t.estCost / t.conversions) : null,
+      roas: t.estCost > 0 ? round2(t.revenue / t.estCost) : null,
+    },
+  }
+}
+
+export type SegmentLeader = {
+  segmentId: string
+  topExternalId: string | null
+  topName: string | null
+  revenue: number       // the top entity's attributed revenue for this segment
+  orders: number
+  segmentRevenue: number // segment's total attributed revenue (all entities)
+}
+
+/**
+ * "Which ad performs best for which segment" at a glance: the top entity by attributed
+ * revenue for each segment that has any attributed ad revenue.
+ */
+export async function getSegmentAdLeaders(projectId: string, opts: { level?: AdLevel } = {}): Promise<SegmentLeader[]> {
+  const level = opts.level ?? 'campaign'
+  const col = CREDIT_COL[level]
+
+  const rows = await db.execute(sql`
+    SELECT cs.segment_id                               AS segment_id,
+           c.${sql.raw(col)}                           AS external_id,
+           COALESCE(SUM(c.credited_revenue),0)::bigint AS revenue,
+           COUNT(DISTINCT c.order_id)::int             AS orders
+    FROM ad_attribution_credits c
+    JOIN orders o ON o.id = c.order_id
+    JOIN customer_segments cs ON cs.customer_id = o.customer_id
+    WHERE c.project_id = ${projectId} AND c.model = 'time_decay' AND c.${sql.raw(col)} IS NOT NULL
+    GROUP BY cs.segment_id, c.${sql.raw(col)}
+  `)
+
+  const names = await db
+    .select({ externalId: adEntities.externalId, name: adEntities.name })
+    .from(adEntities)
+    .where(and(eq(adEntities.projectId, projectId), eq(adEntities.level, level)))
+  const nameOf = new Map(names.map(n => [n.externalId, n.name]))
+
+  type Acc = { total: number; top: { id: string; rev: number; orders: number } | null }
+  const bySeg = new Map<string, Acc>()
+  for (const r of rows.rows as Array<Record<string, unknown>>) {
+    const seg = String(r.segment_id)
+    const id = String(r.external_id)
+    const rev = Number(r.revenue)
+    const orders = Number(r.orders)
+    let a = bySeg.get(seg)
+    if (!a) { a = { total: 0, top: null }; bySeg.set(seg, a) }
+    a.total += rev
+    if (!a.top || rev > a.top.rev) a.top = { id, rev, orders }
+  }
+
+  return [...bySeg.entries()].map(([segmentId, a]) => ({
+    segmentId,
+    topExternalId: a.top?.id ?? null,
+    topName: a.top ? (nameOf.get(a.top.id) ?? null) : null,
+    revenue: round2((a.top?.rev ?? 0) / 100),
+    orders: a.top?.orders ?? 0,
+    segmentRevenue: round2(a.total / 100),
+  })).sort((x, y) => y.segmentRevenue - x.segmentRevenue)
 }
 
 export type JourneyTouch = {

@@ -9,7 +9,7 @@ import { runOrderAttribution } from '../services/adAttributionService.js'
 import type { AttributionModel } from '../services/adAttributionEngine.js'
 import { connectMetaAdAccount, syncMetaConnection } from '../services/metaAdSyncService.js'
 import { connectGoogleAdsAccount, syncGoogleConnection } from '../services/googleAdsSyncService.js'
-import { getAdPerformance, getCustomerJourney, getSpendOverview, getCustomerAdCosts, type AdLevel } from '../services/adPerformanceService.js'
+import { getAdPerformance, getCustomerJourney, getSpendOverview, getCustomerAdCosts, getSegmentAdPerformance, getSegmentAdLeaders, type AdLevel } from '../services/adPerformanceService.js'
 
 const router = Router()
 
@@ -112,6 +112,32 @@ router.get('/overview', requireProjectId, async (req: AuthenticatedRequest, res)
   } catch (err) {
     console.error('[attribution/overview] error:', err)
     res.status(500).json({ success: false, error: 'Failed to load spend overview' })
+  }
+})
+
+// GET /api/attribution/segment-leaders?level= — top ad per segment by attributed revenue.
+router.get('/segment-leaders', requireProjectId, async (req: AuthenticatedRequest, res) => {
+  try {
+    const levelRaw = String(req.query.level ?? 'campaign') as AdLevel
+    const level = AD_LEVELS.has(levelRaw) ? levelRaw : 'campaign'
+    const data = await getSegmentAdLeaders(req.projectId!, { level })
+    res.json({ success: true, data })
+  } catch (err) {
+    console.error('[attribution/segment-leaders] error:', err)
+    res.status(500).json({ success: false, error: 'Failed to load segment leaders' })
+  }
+})
+
+// GET /api/attribution/segments/:segmentId/performance?level= — ads driving one segment.
+router.get('/segments/:segmentId/performance', requireProjectId, async (req: AuthenticatedRequest, res) => {
+  try {
+    const levelRaw = String(req.query.level ?? 'campaign') as AdLevel
+    const level = AD_LEVELS.has(levelRaw) ? levelRaw : 'campaign'
+    const data = await getSegmentAdPerformance(req.projectId!, req.params.segmentId as string, { level })
+    res.json({ success: true, data })
+  } catch (err) {
+    console.error('[attribution/segment-performance] error:', err)
+    res.status(500).json({ success: false, error: 'Failed to load segment ad performance' })
   }
 })
 

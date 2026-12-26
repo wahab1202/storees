@@ -105,6 +105,48 @@ export function useSyncConnection() {
   })
 }
 
+export type SegmentAdRow = {
+  externalId: string
+  name: string | null
+  revenue: number
+  conversions: number
+  orders: number
+  estCost: number
+  cac: number | null
+  roas: number | null
+}
+
+export type SegmentAdPerformance = {
+  segmentId: string
+  level: AdLevel
+  rows: SegmentAdRow[]
+  totals: { revenue: number; conversions: number; orders: number; estCost: number; cac: number | null; roas: number | null }
+}
+
+export type SegmentLeader = {
+  segmentId: string
+  topExternalId: string | null
+  topName: string | null
+  revenue: number
+  orders: number
+  segmentRevenue: number
+}
+
+export function useSegmentLeaders(level: AdLevel) {
+  return useQuery({
+    queryKey: ['ad-segment-leaders', level],
+    queryFn: () => api.get<SegmentLeader[]>(withProject('/api/attribution/segment-leaders', { level })),
+  })
+}
+
+export function useSegmentAdPerformance(segmentId: string | undefined, level: AdLevel) {
+  return useQuery({
+    queryKey: ['ad-segment-performance', segmentId, level],
+    enabled: !!segmentId,
+    queryFn: () => api.get<SegmentAdPerformance>(withProject(`/api/attribution/segments/${segmentId}/performance`, { level })),
+  })
+}
+
 export type SpendOverviewDay = {
   date: string
   metaSpend: number
