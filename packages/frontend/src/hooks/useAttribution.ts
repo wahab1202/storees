@@ -15,6 +15,9 @@ export type AdPerfRow = {
   orders: number
   cac: number | null
   roas: number | null
+  newConversions: number
+  newOrders: number
+  newCustomerCac: number | null
 }
 
 export type AdPerformance = {

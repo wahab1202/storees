@@ -26,8 +26,11 @@ export type AdPerfRow = {
   revenue: number          // major units (attributed, credited)
   conversions: number      // Σ weight
   orders: number           // distinct attributed orders
-  cac: number | null       // major units per conversion
+  cac: number | null       // major units per conversion (blended: all orders)
   roas: number | null
+  newConversions: number   // Σ weight on orders that are the customer's FIRST
+  newOrders: number        // distinct attributed orders that are a first order
+  newCustomerCac: number | null // spend / new-customer conversions — true acquisition cost
 }
 
 const CREDIT_COL: Record<AdLevel, string> = {
@@ -64,18 +67,35 @@ export async function getAdPerformance(
     GROUP BY external_id
   `)
 
-  // Attributed credits per entity, counted by ORDER date in the same window.
+  // Attributed credits per entity, counted by ORDER date in the same window. `is_first`
+  // flags an order as the customer's very first (no earlier order) → true new-customer
+  // acquisition; new_conversions/new_orders split those out so CAC can be reported as
+  // cost-per-NEW-customer, not just cost-per-order (which counts repeat buyers too).
   const credits = await db.execute(sql`
+    WITH order_first AS (
+      SELECT o.id,
+             NOT EXISTS (
+               SELECT 1 FROM orders o2
+               WHERE o2.customer_id = o.customer_id
+                 AND o2.project_id = o.project_id
+                 AND o2.created_at < o.created_at
+             ) AS is_first
+      FROM orders o
+      WHERE o.project_id = ${projectId}
+        AND o.customer_id IS NOT NULL
+        AND o.created_at >= ${since}::date
+        AND o.created_at <  (${until}::date + INTERVAL '1 day')
+    )
     SELECT c.${sql.raw(col)}            AS external_id,
            COALESCE(SUM(c.credited_revenue),0)::bigint AS revenue,
            COALESCE(SUM(c.weight),0)::float            AS conversions,
-           COUNT(DISTINCT c.order_id)::int             AS orders
+           COUNT(DISTINCT c.order_id)::int             AS orders,
+           COALESCE(SUM(CASE WHEN f.is_first THEN c.weight ELSE 0 END),0)::float        AS new_conversions,
+           COUNT(DISTINCT CASE WHEN f.is_first THEN c.order_id END)::int                AS new_orders
     FROM ad_attribution_credits c
-    JOIN orders o ON o.id = c.order_id
+    JOIN order_first f ON f.id = c.order_id
     WHERE c.project_id = ${projectId} AND c.model = ${model}
       AND c.${sql.raw(col)} IS NOT NULL
-      AND o.created_at >= ${since}::date
-      AND o.created_at <  (${until}::date + INTERVAL '1 day')
     GROUP BY c.${sql.raw(col)}
   `)
 
@@ -85,11 +105,11 @@ export async function getAdPerformance(
     .where(and(eq(adEntities.projectId, projectId), eq(adEntities.level, level)))
   const nameOf = new Map(names.map(n => [n.externalId, n.name]))
 
-  type Agg = { spend: number; impressions: number; clicks: number; revenue: number; conversions: number; orders: number }
+  type Agg = { spend: number; impressions: number; clicks: number; revenue: number; conversions: number; orders: number; newConversions: number; newOrders: number }
   const byId = new Map<string, Agg>()
   const get = (id: string): Agg => {
     let a = byId.get(id)
-    if (!a) { a = { spend: 0, impressions: 0, clicks: 0, revenue: 0, conversions: 0, orders: 0 }; byId.set(id, a) }
+    if (!a) { a = { spend: 0, impressions: 0, clicks: 0, revenue: 0, conversions: 0, orders: 0, newConversions: 0, newOrders: 0 }; byId.set(id, a) }
     return a
   }
   for (const r of spend.rows as Array<Record<string, unknown>>) {
@@ -99,6 +119,7 @@ export async function getAdPerformance(
   for (const r of credits.rows as Array<Record<string, unknown>>) {
     const a = get(String(r.external_id))
     a.revenue = Number(r.revenue); a.conversions = Number(r.conversions); a.orders = Number(r.orders)
+    a.newConversions = Number(r.new_conversions); a.newOrders = Number(r.new_orders)
   }
 
   const rows: AdPerfRow[] = [...byId.entries()].map(([externalId, a]) => ({
@@ -112,12 +133,16 @@ export async function getAdPerformance(
     orders: a.orders,
     cac: a.conversions > 0 ? Number((a.spend / 100 / a.conversions).toFixed(2)) : null,
     roas: a.spend > 0 ? Number((a.revenue / a.spend).toFixed(2)) : null,
+    newConversions: Number(a.newConversions.toFixed(4)),
+    newOrders: a.newOrders,
+    newCustomerCac: a.newConversions > 0 ? Number((a.spend / 100 / a.newConversions).toFixed(2)) : null,
   })).sort((x, y) => y.spend - x.spend)
 
   const t = rows.reduce((acc, r) => ({
     spend: acc.spend + r.spend, impressions: acc.impressions + r.impressions, clicks: acc.clicks + r.clicks,
     revenue: acc.revenue + r.revenue, conversions: acc.conversions + r.conversions, orders: acc.orders + r.orders,
-  }), { spend: 0, impressions: 0, clicks: 0, revenue: 0, conversions: 0, orders: 0 })
+    newConversions: acc.newConversions + r.newConversions, newOrders: acc.newOrders + r.newOrders,
+  }), { spend: 0, impressions: 0, clicks: 0, revenue: 0, conversions: 0, orders: 0, newConversions: 0, newOrders: 0 })
 
   return {
     rows,
@@ -126,6 +151,8 @@ export async function getAdPerformance(
       conversions: Number(t.conversions.toFixed(4)),
       cac: t.conversions > 0 ? Number((t.spend / t.conversions).toFixed(2)) : null,
       roas: t.spend > 0 ? Number((t.revenue / t.spend).toFixed(2)) : null,
+      newConversions: Number(t.newConversions.toFixed(4)),
+      newCustomerCac: t.newConversions > 0 ? Number((t.spend / t.newConversions).toFixed(2)) : null,
     },
   }
 }
