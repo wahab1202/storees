@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
-import { eq, and, sql } from 'drizzle-orm'
+import { eq, and, desc, sql } from 'drizzle-orm'
 import { db } from '../db/connection.js'
-import { adConversionDestinations, customers as customersTable } from '../db/schema.js'
+import { adConversionDestinations, customers as customersTable, adTouchpoints } from '../db/schema.js'
 import { decrypt } from './encryption.js'
 
 // Gap 9: Conversion APIs. When a revenue event lands (order_placed,
@@ -78,10 +78,16 @@ const META_EVENT_NAME_MAP: Record<string, string> = {
   customer_created: 'CompleteRegistration',
 }
 
+/** Click/browser signals pulled from the customer's ad touchpoints. fbc (click id)
+ *  and fbp (browser id) are Meta's strongest match keys and, unlike PII, are sent
+ *  RAW (never hashed). event_source_url is the page the conversion happened on. */
+export type MetaMatchSignals = { fbc?: string | null; fbp?: string | null; eventSourceUrl?: string | null }
+
 async function relayToMeta(
   destination: typeof adConversionDestinations.$inferSelect,
   evt: ConversionEventInput,
   customer: { email: string | null; phone: string | null; name: string | null },
+  signals: MetaMatchSignals = {},
 ): Promise<void> {
   const mappedName = META_EVENT_NAME_MAP[evt.eventName]
   if (!mappedName) return  // event isn't part of Meta's standard taxonomy — silently skip
@@ -95,6 +101,10 @@ async function relayToMeta(
   if (fn) user_data.fn = [fn]
   if (ln) user_data.ln = [ln]
   user_data.external_id = [sha256Hex(evt.customerId)]
+  // fbc/fbp are sent raw (Meta hashes nothing here) and massively lift match quality —
+  // they tie the conversion straight back to the ad click that created the touchpoint.
+  if (signals.fbc) user_data.fbc = signals.fbc
+  if (signals.fbp) user_data.fbp = signals.fbp
 
   if (Object.keys(user_data).length === 0) return  // nothing to match on
 
@@ -118,6 +128,7 @@ async function relayToMeta(
         event_time: Math.floor(evt.eventTime.getTime() / 1000),
         action_source: 'website',
         event_id: `${evt.eventName}:${props.order_id ?? evt.customerId}:${evt.eventTime.getTime()}`,
+        ...(signals.eventSourceUrl ? { event_source_url: signals.eventSourceUrl } : {}),
         user_data,
         custom_data,
       },
@@ -162,6 +173,37 @@ async function relayToSnap(): Promise<void> {
   throw new Error('Snap Conversions API integration not yet implemented')
 }
 
+/**
+ * Pull the customer's best Meta match signals from their ad touchpoints: the most recent
+ * non-null fbc and fbp (they can come from different touches), and a source URL. Returns
+ * empty when the customer has no Meta touchpoints — the relay then falls back to hashed
+ * PII alone, exactly as before.
+ */
+async function loadMetaSignals(projectId: string, customerId: string): Promise<MetaMatchSignals> {
+  try {
+    const rows = await db
+      .select({ fbc: adTouchpoints.fbc, fbp: adTouchpoints.fbp, landingUrl: adTouchpoints.landingUrl, pageUrl: adTouchpoints.pageUrl })
+      .from(adTouchpoints)
+      .where(and(
+        eq(adTouchpoints.projectId, projectId),
+        eq(adTouchpoints.customerId, customerId),
+        eq(adTouchpoints.platform, 'meta'),
+      ))
+      .orderBy(desc(adTouchpoints.occurredAt))
+      .limit(10)
+    if (rows.length === 0) return {}
+    const src = rows.find(r => r.pageUrl || r.landingUrl)
+    return {
+      fbc: rows.find(r => r.fbc)?.fbc ?? null,
+      fbp: rows.find(r => r.fbp)?.fbp ?? null,
+      eventSourceUrl: src?.pageUrl ?? src?.landingUrl ?? null,
+    }
+  } catch (err) {
+    console.warn('[conversion-api] could not load Meta signals:', (err as Error).message)
+    return {}
+  }
+}
+
 // ── Public relay entry point ────────────────────────────────────────────────
 
 /**
@@ -198,10 +240,15 @@ export async function relayConversionEvent(evt: ConversionEventInput): Promise<v
     .limit(1)
   if (!customer) return
 
+  // Best available click/browser signals from the customer's Meta touchpoints: the most
+  // recent fbc/fbp we captured, and a source URL. One bounded lookup, reused across
+  // destinations; cheap and only runs when a destination is actually configured.
+  const signals = await loadMetaSignals(evt.projectId, evt.customerId)
+
   for (const dest of destinations) {
     try {
       const platform = dest.platform as AdPlatform
-      if (platform === 'meta') await relayToMeta(dest, evt, customer)
+      if (platform === 'meta') await relayToMeta(dest, evt, customer, signals)
       else if (platform === 'google') await relayToGoogle()
       else if (platform === 'tiktok') await relayToTikTok()
       else if (platform === 'snap') await relayToSnap()
