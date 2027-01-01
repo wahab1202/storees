@@ -194,7 +194,8 @@ export default function AttributionPage() {
                   <th className="px-4 py-3 font-medium text-right">Clicks</th>
                   <th className="px-4 py-3 font-medium text-right">Attr. revenue</th>
                   <th className="px-4 py-3 font-medium text-right">Orders</th>
-                  <th className="px-4 py-3 font-medium text-right">CAC</th>
+                  <th className="px-4 py-3 font-medium text-right" title="Blended cost per attributed order (all buyers)">CAC</th>
+                  <th className="px-4 py-3 font-medium text-right" title="Spend ÷ first-time (new) customers acquired — true acquisition cost">New-cust. CAC</th>
                   <th className="px-6 py-3 font-medium text-right">ROAS</th>
                 </tr>
               </thead>
@@ -211,6 +212,10 @@ export default function AttributionPage() {
                     <td className="px-4 py-3 text-right tabular-nums text-text-primary">{money(r.revenue)}</td>
                     <td className="px-4 py-3 text-right tabular-nums text-text-secondary">{r.orders}</td>
                     <td className="px-4 py-3 text-right tabular-nums text-text-primary">{r.cac != null ? money(r.cac) : '—'}</td>
+                    <td className="px-4 py-3 text-right tabular-nums text-text-primary">
+                      {r.newCustomerCac != null ? money(r.newCustomerCac) : '—'}
+                      {r.newOrders > 0 && <span className="block text-xs text-text-muted">{r.newOrders} new</span>}
+                    </td>
                     <td className="px-6 py-3 text-right">
                       {r.roas != null ? (
                         <span className={cn(
@@ -234,6 +239,7 @@ export default function AttributionPage() {
                     <td className="px-4 py-3 text-right tabular-nums text-heading">{money(totals.revenue)}</td>
                     <td className="px-4 py-3 text-right tabular-nums text-text-secondary">{totals.orders}</td>
                     <td className="px-4 py-3 text-right tabular-nums text-heading">{totals.cac != null ? money(totals.cac) : '—'}</td>
+                    <td className="px-4 py-3 text-right tabular-nums text-heading">{totals.newCustomerCac != null ? money(totals.newCustomerCac) : '—'}</td>
                     <td className="px-6 py-3 text-right tabular-nums text-heading">{totals.roas != null ? `${totals.roas}x` : '—'}</td>
                   </tr>
                 </tfoot>
